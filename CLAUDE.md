@@ -179,7 +179,7 @@ locally on the same machine, so treat it as network-dependent rather than fixed.
 | Plugin / WIT | `just plugin` builds the wasm component; `verify-test`, `verify-test-hooks` and coverage depend on it | ⛔ **Bare `cargo test` does not rebuild the plugin**, so tests silently load a stale `target/wasm32-wasip2/release/mnemra_echo.wasm` (INFERRED). The committed signed artifact is a separate problem, below |
 | Docs under `docs/src/` | `/docs-translate` → `just docs-llms` → `just docs-check`, then commit `docs/src/` and `docs/_published/` together | ⛔ **SEEDED 2026-09-14:** appending to `glossary.md` → `docs-check` exit 0; appending to a page → exit 1. **Edits to `SUMMARY.md` or `glossary.md` pass both drift checks.** Run the full sequence anyway. `mdbook build` is ungated (run `just docs`). `docs.yml` deploys on push to main without a drift check and never runs on PRs |
 | CI workflow files | Nothing | `ci.yml` is not linted by anything |
-| Postgres engine on a cold machine | `verify-cold-start` — its own gate in both CI chains (`#3597`). Four scenarios against an isolated `HOME`: a genuinely cold start, a tampered pgvector library, a present `vector.control` with the library missing, and a tampered `postgres` binary. It never touches the real `~/.theseus` and always downloads | ⛔ It does NOT cover verifying pgvector **only when the install step was skipped** — that wrong fix passes all four, and closing it needs a seam the API does not expose (named in the suite header). It also does not cover the `initdb`-runs-first gap (`#3616`). The earlier `SKIP`-with-no-assertion trap in `postgres_engine.rs` is gone: that test now hashes a throwaway file in a tempdir and runs everywhere. ⛔ **Known intermittent red, accepted (`#4159`):** `version not found for` / `VersionNotFound` in the output, labelled on its own GATE line; see "Embedded Postgres" |
+| Postgres engine on a cold machine | `verify-cold-start` — its own gate in both CI chains (`#3597`). Four scenarios against an isolated `HOME`: a genuinely cold start, a tampered pgvector library, a present `vector.control` with the library missing, and a tampered `postgres` binary. It never touches the real `~/.theseus` and always downloads | ⛔ It does NOT cover verifying pgvector **only when the install step was skipped** — that wrong fix passes all four, and closing it needs a seam the API does not expose (named in the suite header). It also does not cover the `initdb`-runs-first gap (`#3616`). The earlier `SKIP`-with-no-assertion trap in `postgres_engine.rs` is gone: that test now hashes a throwaway file in a tempdir and runs everywhere. ⛔ **Known intermittent red, accepted (`#4159`):** `version not found for` / `VersionNotFound` in the output, labelled on its own GATE line; a second signature, `error decoding response body` from the theseus-rs releases URL, joined it (`#4494`) and has its own label; see "Embedded Postgres" |
 | Supply chain | `verify-advisories` (`#3566`) — `cargo deny check` across advisories, bans, licenses and sources, wired into both `_ci-verify-chain` and `_ci-verify-chain-nocoverage`; `just ci` now needs `cargo-deny` available to `cargo` locally (checked via `cargo deny --version`, not raw PATH; a missing one is reported, with an install hint, only when `verify-advisories` runs — fourth in both chains, after `verify-type`, `verify-lint` and `verify-coverage-membership` — not up front). The recipe first refreshes cargo's local crates.io index cache with `cargo update --dry-run --locked` (`#4096`), because the `yanked` check reads that cache and neither `cargo deny check` nor `cargo deny fetch` refreshes it; a network-shaped refresh failure, an offline or quiet cargo, or a changed `Cargo.lock` fails the gate with a labelled `GATE advisories FAIL (apparatus — …)` line rather than passing on stale data, and CI is hardened too (rust-cache keeps sparse-index entries, so its cache can be stale). **One ignore, accepted by Peter 2026-12-24** (`#5118`), exit `#5122`: chrono RUSTSEC-2026-0543 only (unmaintained; the notice names no defect, and chrono is called throughout the host). There are no zip ignores: `#5118` moved `postgresql_*` to 0.22.0, which takes zip to 9.10.1 and clears the eight zip advisories that had one or needed one. zip 9.10.1 is outside the affected range of all 50 advisories in the zip repository's own list (Warden, 2026-12-24). The four wasmtime advisories were removed by the wasmtime 48.0.6 bump (`#3646`), which also turned component-model async off (`default-features = false`, `concurrency_support(false)`, `tests/component_async_rejected.rs`). `unused-ignored-advisory` turns any future stale ignore into a failure | Four named limits. **Red on an unchanged tree when a pinned or required version is yanked**: the refresh's fresh resolve fails with a plain `GATE advisories FAIL` showing cargo's text, and cargo-deny does not run (a real finding, not a network fault). **RustSec-only** (misses what GitHub's own advisory database carries; accepted per the `#3566` ruling). **Feature-resolved graph only**: `rustls`/`spin` are locked-but-never-compiled today and this gate never reports on either — a crate that starts being compiled is picked up automatically with no config change needed; the residual is no signal while it stays uncompiled. `unmaintained = "all"` can turn this gate red on an **unchanged** tree the day RustSec publishes a new advisory in that category — usually with no fixed version, so the fix is a maintainer call, not a patch bump |
 
 ## Remote and merge posture (current, measured 2026-09-14)
@@ -266,28 +266,64 @@ is the whole tenant boundary.
   MEASURED to register `postgresql_archive`'s GitHub repository for portalcorp URLs
   (`postgresql_extensions-0.22.0/src/repository/portal_corp/repository.rs:35-42`), which shares
   `get_release`; it was not traced end to end.
-  - **Signature and label:** the recipe's classifier matches only `version not found for
+  - **Signature and label:** for this signature the recipe's classifier matches only `version not found for
     '=(16.4.0|0.16.105)'` or `VersionNotFound("=(16.4.0|0.16.105)")`, the two pins in
     `libs/mnemra-host/storage/postgres/engine.rs`, so a pin change drops to the conservative
-    label, which fails safe. It is checked only when no `HashPinError` text and no apparatus text
-    (403, rate limit) matched: the apparatus label carries no re-run concession, so it wins. The
+    label, which fails safe. It is checked only when no integrity-failure text and no apparatus text
+    (403, rate limit) matched: the apparatus label carries no re-run concession, so it wins.
+    **Integrity-failure text anywhere in the run is `regression`, ahead of both re-run labels**
+    (`#4494`): `HashPinError` / `hash-pin mismatch`, the tamper scenarios' assertion messages
+    (`start() must refuse`, `expected a hash-pin refusal` and the others listed in the recipe), and
+    `postgresql_archive`'s `ArchiveHashMismatch` / `Archive hash [` and asset-hash-not-found. The
     label names the signature, not the cause: `VersionNotFound for a pinned version — matches the
-    #4159 signature; a repeat on re-run is NOT #4159`, and it does NOT rule out a regression. If
+    #4159 signature; the one re-run applies only if EVERY failed test shows this signature, and a
+    repeat on re-run is NOT #4159; this label does not rule out a regression`. The recipe matches
+    one line, so **reading every failed test is by hand**: an unlisted failure in another test
+    still gets this label. If
     the template build failed, the tamper scenarios never reached their assertions. The classifier
     was checked offline against that run's saved output (this label), a `HashPinError` output
     (`regression`), an unrecognized shape and a mixed 403 output (their own labels) and a wrong
     pin (conservative label); the recipe itself was not run.
+  - **Second signature, same concession (`#4494`, Peter 2026-10-31):** `error decoding response
+    body for url (https://api.github.com/repos/theseus-rs/postgresql-binaries/releases?...)`. The
+    SYMPTOM is MEASURED once, under `postgresql_archive` 0.20.4: a `just ci-full` run on 2026-10-31
+    passed 12 GATE lines, then
+    `cold_start_succeeds_with_no_prior_theseus_cache` panicked with exactly this text (3 of 4
+    scenarios passed). **0.22.0 (`#5118`) can still print it, only from the paging fallback**
+    described above (MEASURED by source read, 2026-12-26, not observed under 0.22.0):
+    `get_release` reads each list page with `response.json()`
+    (`src/repository/github/repository.rs:171`), and reqwest 0.13.5 reports both a failed body read
+    and unparseable JSON as this text with the URL (`src/async_impl/response.rs:272`, `:435`;
+    `src/error.rs:263,300-301`). A failed tag lookup prints nothing (`repository.rs:120-141`). The
+    CAUSE is INFERRED, not reproduced: a releases-list body cut off partway
+    through decodes as this error; 6 of 6 authenticated calls to `releases?page=1&per_page=100`
+    afterwards returned 200 with parseable JSON (MEASURED by Puck, 2026-10-31). The classifier
+    requires the phrase `error decoding response body for url` **and** that repository's releases
+    URL on one line, never a bare `error decoding`, so the same text for another repository
+    (pgvector's, say) falls to the conservative label. Same precedence as above (integrity-failure
+    and apparatus text win), its own GATE label (`... matches the #4494 signature, ruled into the
+    #4159 concession; the one re-run applies only if EVERY failed test shows this signature, and a
+    repeat on re-run does NOT qualify; this label does not rule out a regression`), and it also
+    names the signature, not the cause. `tests/test_cold_start_classifier.py` runs the classifier
+    offline on canned text: it holds a line copied from the saved failing output, not the output
+    itself. **It runs only by hand or under `just check`, not in CI** (tracked in `#3575`). The
+    recipe itself was not run.
   - **Disposition (Peter, 2026-10-22: "Accept it, document it"):** accepted until `#4161` (the
     `#4018` implementation: operator-run Postgres, which removes the download path); not reported
     upstream. The concession is **ONE re-run of the full gate** (`just ci-full` or the CI job,
-    never a narrower `cargo test`, which skips the 4-passed count-pin), and only for **this exact
-    signature**: every failed test's message names `VersionNotFound` for one of the two pinned
-    versions. Any other cold-start red is a real failure. A second consecutive red means checking
-    the pinned versions and any `postgresql_*` change in the diff. ⚠ This openly concedes the
+    never a narrower `cargo test`, which skips the 4-passed count-pin), and only for **an exact
+    signature**: every failed test's message names either `VersionNotFound` for one of the two
+    pinned versions, or the `error decoding response body` text for the theseus-rs releases URL
+    (added for the second by Peter, 2026-10-31, `#4494`). The cap is one re-run in total, not one
+    per signature (INFERRED reading of the ruling: "the same single re-run"). Any other cold-start
+    red is a real failure. A second consecutive red means checking the pinned versions and any
+    `postgresql_*` change in the diff. ⚠ This openly concedes the
     trustworthy-signal rule that re-running to green is not a disposition: it is a ruled, named,
     capped exception with an end, not a precedent.
-  - **Tripwire:** when `#4161` lands, delete this note, the `is_empty_page` branch and comment in
-    `verify-cold-start`, and the pointer in the "Postgres engine on a cold machine" row. If the
+  - **Tripwire:** when `#4161` lands, delete this note, the `is_empty_page` and `is_decode_body`
+    branches and their comments in `verify-cold-start`, `tests/test_cold_start_classifier.py`'s
+    cases for them, and the pointer in the "Postgres engine on a cold machine" row (the
+    integrity-failure match stays). If the
     download path survives `#4161`, that landing must carry the decision on this exception.
 - **CI runs on `ubuntu-24.04`, pinned (`#5118`).** `ubuntu-latest` moved to ubuntu-26.04, which has
   no `libxml2.so.2`, so Postgres 16.4.0 did not start there. MEASURED: `main`'s last green run,

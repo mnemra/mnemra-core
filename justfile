@@ -8,6 +8,7 @@ check: plugin
     uv run scripts/docs-llms.py --check
     uv run --with pytest pytest tests/test_docs_translate.py
     uv run --with pytest pytest tests/test_docs_llms.py
+    uv run --with pytest pytest tests/test_cold_start_classifier.py
 
 # Format code
 fmt:
@@ -933,26 +934,21 @@ verify-cold-start:
     echo "$output"
 
     # Failure classification (brain #3597) — the exit code stays 1 either
-    # way; this only hints at a red run's cause on the GATE line. A
-    # HashPinError signature wins and is labelled regression. When only
-    # network text is present, the label says so but NEVER claims the run
-    # is not a regression: the most important regression here — a removed
-    # or skipped verification call — makes a scenario's start() wrongly
-    # SUCCEED, and that panic ("start() must refuse ...") carries no
-    # HashPinError text, so it can sit in the same output as an unrelated
-    # network failure from another test (Warden re-review N1). Classifying
-    # per failed test would make a stronger claim possible; it was not
-    # built. An unrecognized failure shape defaults to regression.
-    #
-    # Regression signatures — both tied to the ONE type this gate exists to
-    # exercise (engine.rs's HashPinError): the literal struct name (appears
-    # via Debug-formatting in `.expect()` panics, and in this suite's own
-    # panic! text when it names the type after a successful downcast) and
-    # its Display text (`hash-pin mismatch for ...`, engine.rs's
-    # `impl Display for HashPinError`), in case a Display-only path is ever
-    # hit instead of Debug.
+    # way; this only hints at a red run's cause on the GATE line.
+    # Integrity-failure text is a regression wherever it appears in the run
+    # (brain #4494), ahead of the apparatus label and both labels that
+    # concede a re-run. Those are matched on one line, so without this a
+    # known fault in one test would label a run whose other test shows a
+    # refused or missing integrity check. The signatures: HashPinError and
+    # its Display text (engine.rs); the panic messages in
+    # postgres_engine_cold_start.rs, including "start() must refuse", which a
+    # removed or skipped verification call produces with no HashPinError
+    # text; and postgresql_archive 0.22.0's archive-hash errors (error.rs).
+    # Classifying per failed test would make a stronger claim possible; it
+    # was not built, so no other label claims the run is not a regression.
+    # An unrecognized failure shape defaults to regression.
     is_regression=0
-    if grep -qE 'HashPinError|hash-pin mismatch' <<< "$output"; then
+    if grep -qE 'HashPinError|hash-pin mismatch|start\(\) must refuse|expected a hash-pin refusal|expected a hash MISMATCH|expected a read-error/absence|genuine hash mismatch|ArchiveHashMismatch|Archive hash \[|AssetHashNotFound|asset hash not found' <<< "$output"; then
         is_regression=1
     fi
 
@@ -995,11 +991,31 @@ verify-cold-start:
         is_empty_page=1
     fi
 
+    # Second signature under the same concession (brain #4494, ruled by Peter
+    # 2026-10-31): reqwest's `error decoding response body for url (...)` on
+    # the theseus-rs/postgresql-binaries RELEASES list. MEASURED once, from a
+    # just ci-full run under postgresql_archive 0.20.4 (cold-start scenario
+    # failed with exactly this text). 0.22.0 reads that list only when the
+    # release-by-tag lookup fails, and can still print it there (source read);
+    # the CAUSE is INFERRED (a body cut off partway through decodes as this
+    # error; 6 of 6 later authenticated calls returned 200 with parseable
+    # JSON, so it was not reproduced). Matched narrowly: the phrase AND the
+    # releases URL of that one repository on one line, never a bare "error
+    # decoding". Same precedence as the block above (regression and apparatus
+    # win), same end: delete this block and its label branch when #4161
+    # removes the download path.
+    is_decode_body=0
+    if [[ "$is_regression" -eq 0 && "$is_apparatus" -eq 0 ]] && grep -qE 'error decoding response body for url \(https://api\.github\.com/repos/theseus-rs/postgresql-binaries/releases[?)]' <<< "$output"; then
+        is_decode_body=1
+    fi
+
     if [[ "$code" -ne 0 ]]; then
         if [[ "$is_regression" -eq 1 ]]; then
             echo "GATE cold-start FAIL (regression)"
         elif [[ "$is_empty_page" -eq 1 ]]; then
-            echo "GATE cold-start FAIL (VersionNotFound for a pinned version — matches the #4159 signature; a repeat on re-run is NOT #4159; if the template build failed, the tamper scenarios never reached their assertions)"
+            echo "GATE cold-start FAIL (VersionNotFound for a pinned version — matches the #4159 signature; the one re-run applies only if EVERY failed test shows this signature, and a repeat on re-run is NOT #4159; this label does not rule out a regression; if the template build failed, the tamper scenarios never reached their assertions)"
+        elif [[ "$is_decode_body" -eq 1 ]]; then
+            echo "GATE cold-start FAIL (error decoding response body from the theseus-rs/postgresql-binaries releases API — matches the #4494 signature, ruled into the #4159 concession; the one re-run applies only if EVERY failed test shows this signature, and a repeat on re-run does NOT qualify; this label does not rule out a regression; if the template build failed, the tamper scenarios never reached their assertions)"
         elif [[ "$is_apparatus" -eq 1 ]]; then
             echo "GATE cold-start FAIL (network/rate-limit errors present — this does NOT rule out a regression; read every failed test above)"
         else
