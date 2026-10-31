@@ -96,7 +96,28 @@ ref = "docs/specs/2026-05-24-mnemra-core-v0-substrate.md"
 # sentences Bolt asked for (56ec385), the approval notes and this re-pin were not reviewed beyond
 # Puck's read. No fresh internal conformance pass of the whole record was run.
 # Prior pin: version = "1accb6f45625022b6f1ce365ec7a8d1037a6a787"
-version = "6aa8074c3adbe721d265bcaf081bcafd31f38af9"
+version = "dcfb626f464b21ee3322ba83610e2ee4c08d27dc"
+# RE-LOCKED 2026-10-31 (#4484), at the maintainer's approval of the #4484 amendment ("APPROVED ...
+# AS IS", #4484 activity 9823), which covers rulings 9744, 9760, 9766, 9797 and 9811 and the banner's
+# nine exit-gate locks. The pin moves to the spec's blob on the landing base, main 2a491ca, after the
+# approved branch was squashed and rebased there and one banner conflict with #4446 was resolved by
+# keeping both entries, #4446's first; if a further rebase changes the blob, the pin moves again in
+# the same branch.
+# Prior pin: version = "6aa8074c3adbe721d265bcaf081bcafd31f38af9" (#4446's re-pin, below).
+# The pinned TEXT CHANGED: #4484 added a dated banner entry, a note on R-0117-a holding a named
+# interim exception to R-0117-a (4) for key 16 between two markers, and a pointer note on R-0120-g,
+# with the original text kept; the same change adds dated notes to P-0030, P-0031, the coverage-shard
+# spec and the overview. Reviews: rounds 1 to 3 by Cerberus, Warden and Charon, then a confirming
+# round by Cerberus and Warden with no High; findings in brain
+# projects/mnemra/reviews/2026-10-31-4484-sg11-round{1,2,3}-findings.md. The approval markers, the
+# conflict resolution and this re-pin were not reviewed.
+# A second re-pin is required later, by R-0117-a as amended 2026-10-31: in the fresh-machine change
+# (the change that lands the R-0120-g job) the interim span is absent and this version equals that
+# change's blob of the spec. Nothing reads this pin in a gate, so that half is a review check; the
+# span's end is also a review check, backed by R-0117-a's interim lint, which fails the first change
+# that adds or replaces a key while the span stands (#4484 activity 9811).
+# internal_conformance: "pass" predates this re-pin; Charon's last pass over #4484 was round 2, and
+# round 3 and the confirming round had no Charon re-check. The range is recorded here instead.
 # RE-LOCKED 2026-10-31 (#4446), at the maintainer's approval of the #4446 amendment ("Approve all",
 # #4446 activity 9561), which covers revision r4 at 116be9c and every exit-gate item, (1) to (11).
 # The pin moves to the spec's blob at the commit that records that approval (4b98984), on base
