@@ -135,6 +135,17 @@ The host's supported PostgreSQL majors are one constant in the host's code, with
 - A matrix of legs. Legs that write one output name overwrite one another (INFERRED), so the per-leg reports could reach the reconciliation only through a new artifact Action (coverage-shard spec R-0097).
 - `coverage-pg` once per key. It wasn't selected on 2026-10-29.
 
+## Amendment 2026-10-31 — key 16's interim under spec R-0117-a (4) (#4484)
+
+**Status: drafted on the design lane with the #4484 amendment to spec R-0117-a (`docs/specs/2026-05-24-mnemra-core-v0-substrate.md`), against `main` at `69f7ccf`; it is approved with that amendment.** *(Approved 2026-10-31, #4484 activity 9823: the maintainer approved the #4484 amendment as is, so the wording below is no longer a draft.)* This is an in-place amendment per the [ADR README](README.md). Nothing above is rewritten, and no decision of this record changes.
+
+Two passages of the 2026-10-29 amendment above are now read together with spec R-0117-a as amended 2026-10-31:
+
+- Its status paragraph says "the host refuses a major nobody has tested". That doesn't hold for key `16` until the interim ends. Key `16` is admitted although it is untested in item (4)'s sense.
+- Its first table row says "The required check runs its whole verify chain once per reference … and there is one fresh-machine job per reference", and the check fails "when a key has no chain or no fresh-machine report". That clause now carries a named interim exception to its item (4) for key `16`. The exception binds key `16`'s chain runs from a stated change. It binds key `16`'s fresh-machine job from the change that lands the spec's R-0120-g job, and that is where the interim ends (maintainer rulings 2026-10-31, #4484 activities 9744, 9760 and 9766).
+
+The spec's note is the requirement text. This note only points to it.
+
 ## More Information
 
 - [P-0010](P-0010-storage-substrate-engine.md) §Amendment 2026-10-19 (DE6 and DE9 cover what exits in CI and tests); [P-0026](P-0026-db-connection-authentication-transport.md) is the subject of the expected-failure entries; the tier-2 spec amendment is #4119. The ingestion re-read, #4121, is unrelated to this ADR.

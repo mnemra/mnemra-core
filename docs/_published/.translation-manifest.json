@@ -214,15 +214,15 @@
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "7befbe3fda37d0500d7807f8f03486ae6cf106ef69377c291ec5823691d44b00",
-      "translated_at": "2026-10-29T17:31:44Z"
+      "source_sha256": "ea371ed2b34a855c529dea9528eeee7b7e55567d35b0220793b01acafacacf08",
+      "translated_at": "2026-10-31T16:35:52Z"
     },
     "adrs/P-0031-test-substrate-isolation.md": {
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "bb5c17e6f78523ab4a57f148072e7e12ef87d09910a05cb280fcd3b2666082a2",
-      "translated_at": "2026-10-29T17:31:44Z"
+      "source_sha256": "4d03e3df14e5c478519b3fb586f1aabdfd1d40a561c64cd180be992188b314f6",
+      "translated_at": "2026-10-31T16:35:52Z"
     },
     "adrs/README.md": {
       "primary_audience": "human",
@@ -249,8 +249,8 @@
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "e12e2d0ae5df8b8f00e3b5595fbfd1e0921dd20e24fbebf1d944586f3235d25d",
-      "translated_at": "2026-10-29T17:55:24Z"
+      "source_sha256": "96ff64fc73974a7c2950b474f6c5c20a9a2d0c5df09c260e2c3169fa67f7dbc7",
+      "translated_at": "2026-10-31T16:35:52Z"
     },
     "intent/mnemra-core-frame.md": {
       "primary_audience": "agent",

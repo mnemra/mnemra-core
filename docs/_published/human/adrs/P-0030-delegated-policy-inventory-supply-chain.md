@@ -140,6 +140,14 @@ The spec states each interface minimum: PostgreSQL 16 or later, and pgvector wit
 - Running only the smoke and fresh-machine jobs on majors beyond the first. A major whose Postgres test cells never ran isn't tested (V-Quality).
 - For end of life, the host refusing a past-end-of-life major outright, and parking the question with a human cadence. Neither was selected on 2026-10-29. The first strands operators with no lead time. The second parks a failure that is silent.
 
+## Amendment 2026-10-31 — key 16's interim under spec R-0117-a (4) (#4484)
+
+**Status: drafted on the design lane with the #4484 amendment to spec R-0117-a (`docs/specs/2026-05-24-mnemra-core-v0-substrate.md`), against `main` at `69f7ccf`; it is approved with that amendment.** *(Approved 2026-10-31, #4484 activity 9823: the maintainer approved the #4484 amendment as is, so the wording below is no longer a draft.)* This is an in-place amendment, as the [ADR README](README.md) prescribes. Nothing above is rewritten, and no decision of this record changes.
+
+Two sentences of the 2026-10-29 amendment above are read together with spec R-0117-a as amended 2026-10-31. The first is its table row that reads "A major enters the table only in a change whose required check runs the whole verify chain and the fresh-machine job on it". The second is its status paragraph's "the host still refuses a major nobody has tested". That one doesn't hold for key `16` until the interim ends, because key `16` is admitted although it is untested in the sense of item (4).
+
+The spec clause carries a named interim exception to its item (4) for key `16`. The exception ends in the change that lands the spec's R-0120-g fresh-machine job (maintainer rulings 2026-10-31, #4484 activities 9744, 9760 and 9766). The status paragraph's other sentences are unchanged. So is the rejected alternative that "the host would admit a major nobody has tested", which describes an open set of majors, and the interim doesn't create one. The spec's note is the requirement text; this note only points to it.
+
 ## More Information
 
 - [P-0010](P-0010-storage-substrate-engine.md) §Amendment 2026-10-19 (DE2, DE9 "what exits", AE6 floors). [P-0027](P-0027-db-authorization-role-separation.md) owns the role-model clauses (R-0117-c/-e). Those are delegated policies too, but they're decided there.
