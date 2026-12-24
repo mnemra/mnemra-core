@@ -161,8 +161,8 @@ locally on the same machine, so treat it as network-dependent rather than fixed.
   found `rust-toolchain.toml` and that the pin is current). **How a bump lands:** Dependabot's PR
   is not merged as-is. Its change, plus any lint fixes, is re-cut in a worktree as a normal commit
   carrying a tracker task number and landed through the usual PR; Dependabot then closes its own PR
-  because the pin matches (Peter, 2026-10-22: "Re-cut as a task commit"). ⚠ **"A merge waits on
-  Peter's go-ahead" is a convention, not a gate** (MEASURED 2026-10-22, `gh api
+  because the pin matches (Peter, 2026-10-22: "Re-cut as a task commit"). ⚠ **No review approval is
+  required to merge** (MEASURED 2026-10-22, `gh api
   repos/mnemra/mnemra-core/rulesets/25405721`: the `protect-main` pull-request rule has
   `required_approving_review_count: 0`; `gh api repos/mnemra/mnemra-core --jq .allow_auto_merge`:
   `true`), so anyone with write access can merge a green PR. Cargo and GitHub Actions are not
@@ -180,7 +180,7 @@ locally on the same machine, so treat it as network-dependent rather than fixed.
 | Docs under `docs/src/` | `/docs-translate` → `just docs-llms` → `just docs-check`, then commit `docs/src/` and `docs/_published/` together | ⛔ **SEEDED 2026-09-14:** appending to `glossary.md` → `docs-check` exit 0; appending to a page → exit 1. **Edits to `SUMMARY.md` or `glossary.md` pass both drift checks.** Run the full sequence anyway. `mdbook build` is ungated (run `just docs`). `docs.yml` deploys on push to main without a drift check and never runs on PRs |
 | CI workflow files | Nothing | `ci.yml` is not linted by anything |
 | Postgres engine on a cold machine | `verify-cold-start` — its own gate in both CI chains (`#3597`). Four scenarios against an isolated `HOME`: a genuinely cold start, a tampered pgvector library, a present `vector.control` with the library missing, and a tampered `postgres` binary. It never touches the real `~/.theseus` and always downloads | ⛔ It does NOT cover verifying pgvector **only when the install step was skipped** — that wrong fix passes all four, and closing it needs a seam the API does not expose (named in the suite header). It also does not cover the `initdb`-runs-first gap (`#3616`). The earlier `SKIP`-with-no-assertion trap in `postgres_engine.rs` is gone: that test now hashes a throwaway file in a tempdir and runs everywhere. ⛔ **Known intermittent red, accepted (`#4159`):** `version not found for` / `VersionNotFound` in the output, labelled on its own GATE line; see "Embedded Postgres" |
-| Supply chain | `verify-advisories` (`#3566`) — `cargo deny check` across advisories, bans, licenses and sources, wired into both `_ci-verify-chain` and `_ci-verify-chain-nocoverage`; `just ci` now needs `cargo-deny` available to `cargo` locally (checked via `cargo deny --version`, not raw PATH; a missing one is reported, with an install hint, only when `verify-advisories` runs — fourth in both chains, after `verify-type`, `verify-lint` and `verify-coverage-membership` — not up front). The recipe first refreshes cargo's local crates.io index cache with `cargo update --dry-run --locked` (`#4096`), because the `yanked` check reads that cache and neither `cargo deny check` nor `cargo deny fetch` refreshes it; a network-shaped refresh failure, an offline or quiet cargo, or a changed `Cargo.lock` fails the gate with a labelled `GATE advisories FAIL (apparatus — …)` line rather than passing on stale data, and CI is hardened too (rust-cache keeps sparse-index entries, so its cache can be stale). Three ignores (`#4017`): RUSTSEC-2026-0367, -0368 and -0369 (RustSec's import of GHSA-vv5m-jxxh-4627, GHSA-4v9h-p7m9-rh26 and GHSA-4684-h2q9-2vcp). ID-scoped: these silence the advisory for any zip version it affects, and no ban stops a second zip arriving. The `zip@8.6.0` yanked-crate ignore was removed: the zip owner yanked 8.6.0 on 2026-10-16 and un-yanked it the same day, the other 8.x versions followed on 2026-10-17, and on 2026-10-18 the maintainer repealed yanking known-insecure versions (zip-rs/zip2#1075). ⛔ **GHSA-m665-v7pm-7grj** (critical "Zip Cloaking" parser differential, zip <= 9.0.4 including 8.6.0, patched only in 9.0.5) is in neither RustSec nor GitHub's global database, so this gate and Dependabot do not see it. Not reachable here (MEASURED for `postgresql_*` 0.20.4: the only caller, `postgresql_archive` `src/extractor/zip_extractor.rs`, walks `ZipArchive::by_index` and uses neither `ZipStreamReader` nor `extract()`; "no other caller" is INFERRED, and the read goes stale on any `postgresql_*` bump). When RustSec imports it this gate goes red on an unchanged tree, and that needs Peter's ruling: a fourth id ignore, or the `#4161` exit. ⚠ **Interim**, per Peter's 2026-10-18 ruling ("extend it for now"): the fix is zip >=9.0.5 at minimum, blocked while `postgresql_archive` requires ^8. Exit is `#4161` (the implementation of the `#4018` embedded-Postgres decision, which has been decided since 2026-10-19), where all three lines must be deleted or `unused-ignored-advisory` fails the gate. **PARKED:** a patched 8.x backport (offered in `zip-rs/zip2#1075`) would fix this by `cargo update -p zip`, but `unused-ignored-advisory` fires only once all three are fixed, so "blocked" can go false with no signal; check by hand at the maintainer's stated 2026-10-30 backport date. The four wasmtime advisories were removed by the wasmtime 48.0.6 bump (`#3646`), which also turned component-model async off (`default-features = false`, `concurrency_support(false)`, `tests/component_async_rejected.rs`). `unused-ignored-advisory` turns any future stale ignore into a failure | Four named limits. **Red on an unchanged tree when a pinned or required version is yanked**: the refresh's fresh resolve fails with a plain `GATE advisories FAIL` showing cargo's text, and cargo-deny does not run (a real finding, not a network fault). **RustSec-only** (misses what GitHub's own advisory database carries; accepted per the `#3566` ruling). **Feature-resolved graph only**: `rustls`/`spin` are locked-but-never-compiled today and this gate never reports on either — a crate that starts being compiled is picked up automatically with no config change needed; the residual is no signal while it stays uncompiled. `unmaintained = "all"` can turn this gate red on an **unchanged** tree the day RustSec publishes a new advisory in that category — usually with no fixed version, so the fix is a maintainer call, not a patch bump |
+| Supply chain | `verify-advisories` (`#3566`) — `cargo deny check` across advisories, bans, licenses and sources, wired into both `_ci-verify-chain` and `_ci-verify-chain-nocoverage`; `just ci` now needs `cargo-deny` available to `cargo` locally (checked via `cargo deny --version`, not raw PATH; a missing one is reported, with an install hint, only when `verify-advisories` runs — fourth in both chains, after `verify-type`, `verify-lint` and `verify-coverage-membership` — not up front). The recipe first refreshes cargo's local crates.io index cache with `cargo update --dry-run --locked` (`#4096`), because the `yanked` check reads that cache and neither `cargo deny check` nor `cargo deny fetch` refreshes it; a network-shaped refresh failure, an offline or quiet cargo, or a changed `Cargo.lock` fails the gate with a labelled `GATE advisories FAIL (apparatus — …)` line rather than passing on stale data, and CI is hardened too (rust-cache keeps sparse-index entries, so its cache can be stale). **One ignore, accepted by Peter 2026-12-24** (`#5118`), exit `#5122`: chrono RUSTSEC-2026-0543 only (unmaintained; the notice names no defect, and chrono is called throughout the host). There are no zip ignores: `#5118` moved `postgresql_*` to 0.22.0, which takes zip to 9.10.1 and clears the eight zip advisories that had one or needed one. zip 9.10.1 is outside the affected range of all 50 advisories in the zip repository's own list (Warden, 2026-12-24). The four wasmtime advisories were removed by the wasmtime 48.0.6 bump (`#3646`), which also turned component-model async off (`default-features = false`, `concurrency_support(false)`, `tests/component_async_rejected.rs`). `unused-ignored-advisory` turns any future stale ignore into a failure | Four named limits. **Red on an unchanged tree when a pinned or required version is yanked**: the refresh's fresh resolve fails with a plain `GATE advisories FAIL` showing cargo's text, and cargo-deny does not run (a real finding, not a network fault). **RustSec-only** (misses what GitHub's own advisory database carries; accepted per the `#3566` ruling). **Feature-resolved graph only**: `rustls`/`spin` are locked-but-never-compiled today and this gate never reports on either — a crate that starts being compiled is picked up automatically with no config change needed; the residual is no signal while it stays uncompiled. `unmaintained = "all"` can turn this gate red on an **unchanged** tree the day RustSec publishes a new advisory in that category — usually with no fixed version, so the fix is a maintainer call, not a patch bump |
 
 ## Remote and merge posture (current, measured 2026-09-14)
 
@@ -200,9 +200,9 @@ locally on the same machine, so treat it as network-dependent rather than fixed.
   locally before pushing, and put the brain task number in the message.
 - **Land with the `merge` skill.** For a GitHub-backed repo it names the by-hand procedure; follow
   it rather than hand-rolling `git push` + `gh pr create`.
-- ⚠ **Carried from the July lane charter, re-offered to Peter 2026-09-14, not re-ruled:** each
-  merge on the implementation lane waits for Peter's go-ahead. A review loop that reaches round 3
-  with more than trivia goes to a design conversation, not a round 4.
+- ⚠ **Carried from the July lane charter, re-offered to Peter 2026-09-14, not re-ruled:** a
+  review loop that reaches round 3 with more than trivia goes to a design conversation, not a
+  round 4.
 
 ## Security and integrity — enforced versus convention
 
@@ -238,20 +238,24 @@ is the whole tenant boundary.
 
 - **First run downloads** Postgres 16.4.0 (theseus-rs GitHub releases) into `~/.theseus/postgresql/`
   and pgvector (portalcorp). It needs network access, and `GITHUB_TOKEN` is read if set (MEASURED).
-  Roughly 6 API calls per cold install, against 60 an hour unauthenticated — which is why
-  `verify-cold-start` demands a token up front.
+  Under `postgresql_archive` 0.20.4 a cold install made roughly 6 API calls, against 60 an hour
+  unauthenticated — which is why `verify-cold-start` demands a token up front. 0.22.0 looks up an
+  exact version by its tag first, so it should make fewer; not re-measured (`#5118`).
 - **The empty-`~/.theseus` failure is FIXED** (`#3597`, landed `fd4f807`). The pgvector pin check used
   to run before `install_extension()` wrote the file, so a cold install could never start and every
   Postgres CI job went red once the cache expired. Verification is now split by artifact kind. CI run
   `35159636684` (a pre-#4064 run that no longer resolves) proves it cold: all three jobs logged `Cache not found` and passed.
 - ⛔ **KNOWN INTERMITTENT RED, ACCEPTED: `verify-cold-start` can fail with `version not found for
   '=16.4.0'` / `ArchiveError(VersionNotFound(...))` and no code change** (`#4159`). The SYMPTOM is
-  MEASURED from main CI run `39811906413`, where all four scenarios failed. The CAUSE (INHERITED
-  2026-10-22 from Bolt's reading of `postgresql_archive` 0.20.4, re-checked by Puck; not re-read
-  here; `src/repository/github/repository.rs`): `get_release` pages the
-  `theseus-rs/postgresql-binaries` releases list, breaks on the first empty page (`:120`) and
-  returns `VersionNotFound` (`:153`). The releases API now intermittently answers HTTP 200 with
-  `[]` for page 1, and the crate cannot tell that from the end of the list. Samples differ by
+  MEASURED from main CI run `39811906413`, where all four scenarios failed. The CAUSE is read from
+  the crate's `src/repository/github/repository.rs`. Under 0.20.4, which that run used, `get_release`
+  paged the releases list, broke on the first empty page and returned `VersionNotFound`. The releases
+  API intermittently answers HTTP 200 with `[]` for page 1, and the crate cannot tell that from the
+  end of the list. **0.22.0 (`#5118`) narrows this and does not remove it** (MEASURED by source read,
+  2026-12-24): for an exact version, `get_release` first asks for the release by tag (`:153-161`).
+  If neither tag spelling returns a release, for any reason, it silently falls back to the same
+  paging (the empty-page break is `:172-173`, `VersionNotFound` `:205`). How often that now happens is
+  not measured. Samples differ by
   conditions, so no single rate holds: MEASURED 2026-10-22 by Puck, 1 empty reply of 8 calls;
   INHERITED from Bolt (activity 8050), authenticated 2 of 20 in one sample and 3 of 12 in an
   earlier one, unauthenticated 0 of 20. `verify-cold-start` always downloads, so any run can draw
@@ -260,7 +264,7 @@ is the whole tenant boundary.
   2026-10-22 by grep over that run's log: `version not found for '=16.4.0'` ×1,
   `VersionNotFound("=16.4.0")` ×2 and `VersionNotFound("=0.16.105")` ×1. The pgvector path is
   MEASURED to register `postgresql_archive`'s GitHub repository for portalcorp URLs
-  (`postgresql_extensions-0.20.4/src/repository/portal_corp/repository.rs:35-42`), which shares
+  (`postgresql_extensions-0.22.0/src/repository/portal_corp/repository.rs:35-42`), which shares
   `get_release`; it was not traced end to end.
   - **Signature and label:** the recipe's classifier matches only `version not found for
     '=(16.4.0|0.16.105)'` or `VersionNotFound("=(16.4.0|0.16.105)")`, the two pins in
@@ -285,6 +289,11 @@ is the whole tenant boundary.
   - **Tripwire:** when `#4161` lands, delete this note, the `is_empty_page` branch and comment in
     `verify-cold-start`, and the pointer in the "Postgres engine on a cold machine" row. If the
     download path survives `#4161`, that landing must carry the decision on this exception.
+- **CI runs on `ubuntu-24.04`, pinned (`#5118`).** `ubuntu-latest` moved to ubuntu-26.04, which has
+  no `libxml2.so.2`, so Postgres 16.4.0 did not start there. MEASURED: `main`'s last green run,
+  41219997235 (2026-10-31, `2a491ca`), ran on ubuntu-24.04 and Postgres started; runs 43288227050 and
+  46493412773 ran on 26.04, where it did not. **Tripwire:** when `#4161` lands, revisit the three
+  `runs-on` lines in `ci.yml`. `docs.yml` starts no Postgres and stays on `ubuntu-latest`.
 - **Postgres test binaries run with `--test-threads 1`** because of a teardown race (`#1852`). ⛔ Do
   not parallelise them to save time.
 - ⛔ **`just ci` reaps leaked postmasters on failure or interrupt, and it can reap a postmaster from

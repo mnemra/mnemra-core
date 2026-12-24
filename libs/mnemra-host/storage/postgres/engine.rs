@@ -1032,7 +1032,7 @@ impl EmbeddedEngine {
     /// `PostgreSQL::stop()` stops the postmaster but does NOT also perform
     /// the `.temporary(true)` data-dir/password-file/socket-dir cleanup that
     /// `PostgreSQL`'s own `Drop` impl does (vendored source:
-    /// postgresql-0.20.4/src/postgresql.rs:520-542) — since this engine lives
+    /// postgresql_embedded-0.22.0/src/postgresql.rs:520-542) — since this engine lives
     /// in a `'static` `OnceCell` and never drops, `Drop` never runs here
     /// either. Unlike the accepted A-12 SIGKILL residual (a rare
     /// interruption case), EVERY graceful exit of every fixture-consuming

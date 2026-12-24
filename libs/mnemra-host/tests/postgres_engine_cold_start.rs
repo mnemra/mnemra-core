@@ -49,14 +49,14 @@
 //!   entries" — used here read-only, to look up each pin's `rel_path` and
 //!   `artifact` name by `kind` rather than hardcoding a second copy of those
 //!   strings). `current_platform()` (already `pub`).
-//! - `~/.cargo/registry/.../postgresql_embedded-0.20.4/src/settings.rs`:
+//! - `~/.cargo/registry/.../postgresql_embedded-0.22.0/src/settings.rs`:
 //!   confirms `Settings::new()` resolves `installation_dir` from
 //!   `std::env::home_dir()` (i.e. `$HOME` on Unix) — this is the ONLY
 //!   isolation seam available, since `EmbeddedEngine::start()` takes no
 //!   parameters and hardcodes `SettingsBuilder::new()`. Empirically
 //!   confirmed with a throwaway probe test before writing this file (see the
 //!   dispatch report) — not merely inferred from source.
-//! - `~/.cargo/registry/.../postgresql_embedded-0.20.4/src/postgresql.rs`:
+//! - `~/.cargo/registry/.../postgresql_embedded-0.22.0/src/postgresql.rs`:
 //!   `PostgreSQL::install()` short-circuits on `installation_dir.exists()`
 //!   (line 218) — a plain existence check, not a hash or provenance check.
 //!   This is why every mutation scenario below (S2/S3/S4) works from a COPY
@@ -183,7 +183,8 @@
 //! independent cold installs per full run (S1 plus three), at ~6
 //! `api.github.com` calls apiece (Bolt's measurement) against a 60/hr
 //! unauthenticated limit — ~24 calls/run, growing with every future
-//! scenario added this way.
+//! scenario added this way. Both figures were measured under
+//! `postgresql_archive` 0.20.4 and are not re-measured.
 //!
 //! **Decision: S2, S3, and S4 all copy ONE template install, built once per
 //! binary run by whichever of the three runs first** (`template_install_dir`,
