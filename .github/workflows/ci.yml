@@ -50,7 +50,10 @@ permissions:
 jobs:
   ci:
     name: CI gates
-    runs-on: ubuntu-latest
+    # Pinned: `ubuntu-latest` now means ubuntu-26.04, which has no libxml2.so.2,
+    # so embedded Postgres 16.4.0 fails to start there (#5118). Exit: #4161
+    # removes embedded Postgres; then revisit the pin. Same pin on all three jobs.
+    runs-on: ubuntu-24.04
 
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -157,7 +160,7 @@ jobs:
 
   coverage-pg:
     name: Coverage — PG shard
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned, see the `ci` job
 
     steps:
       - uses: actions/checkout@v5
@@ -250,7 +253,7 @@ jobs:
 
   coverage-rest:
     name: Coverage — rest shard
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned, see the `ci` job
 
     steps:
       - uses: actions/checkout@v5

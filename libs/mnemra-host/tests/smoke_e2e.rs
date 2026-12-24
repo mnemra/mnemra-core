@@ -533,7 +533,7 @@ fn try_http_get(addr: SocketAddr, path: &str) -> Option<(u16, String)> {
 }
 
 /// The set of TCP ports process `pid` is LISTENING on, via `lsof` (present
-/// on macOS and the `ubuntu-latest` GitHub Actions runner image this
+/// on macOS and the `ubuntu-24.04` GitHub Actions runner image this
 /// workspace's CI uses — a system utility, not a new crate dependency).
 /// Black-box by necessity: proving the ABSENCE of a listener is an
 /// OS-process-table property no in-process Rust seam can observe from
@@ -545,9 +545,7 @@ fn listening_tcp_ports(pid: u32) -> Vec<u16> {
     let output = std::process::Command::new("lsof")
         .args(["-a", "-p", &pid.to_string(), "-iTCP", "-sTCP:LISTEN", "-Fn"])
         .output()
-        .expect(
-            "lsof must be runnable in this environment (macOS / ubuntu-latest CI both ship it)",
-        );
+        .expect("lsof must be runnable in this environment (macOS / ubuntu-24.04 CI both ship it)");
     // `-Fn` output: one 'n'-prefixed line per matching socket, e.g.
     // "n*:8877" or "n127.0.0.1:8877". A process with zero listening sockets
     // produces zero 'n' lines (and a non-zero lsof exit, which is NOT

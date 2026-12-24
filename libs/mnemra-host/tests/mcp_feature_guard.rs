@@ -39,7 +39,7 @@ use std::collections::BTreeSet;
 use std::process::Command;
 
 /// rmcp features resolved for a normal (non-dev) build: the workspace entry
-/// `features = ["server", "transport-io"]` plus what those two imply in rmcp 3.7
+/// `features = ["server", "transport-io"]` plus what those two imply in rmcp 3.9
 /// (`server` -> transport-async-rw, schemars, uuid; `transport-io` ->
 /// transport-async-rw). `dep:` edges do not appear as feature names.
 const NORMAL_FEATURES: &[&str] = &[
@@ -106,7 +106,7 @@ fn assert_exact(context: &str, actual: &BTreeSet<String>, expected: &[&str]) {
 /// R-0010-e — assert rmcp's resolved features are exactly the allowlist.
 ///
 /// The rmcp dependency is configured as:
-///   workspace: `rmcp = { version = "3.7", features = ["server", "transport-io"], default-features = false }`
+///   workspace: `rmcp = { version = "3.9", features = ["server", "transport-io"], default-features = false }`
 ///   dev-dep extra: `rmcp = { workspace = true, features = ["client"] }`
 ///
 /// Two views, because `cargo metadata` unifies dev-dependency features:

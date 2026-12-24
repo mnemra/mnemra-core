@@ -28,7 +28,7 @@ workspace = true
 mnemra-host = { path = "../../libs/mnemra-host" }
 # clap: workspace CLI standard for subcommand parsing (Green-tier, MIT OR Apache-2.0).
 clap = { version = "4", features = ["derive"] }
-ed25519-dalek = "2.2.0"
+ed25519-dalek = "3.0.0"
 blake3 = "1.8.5"
 rand = "0.10.1"
 chrono = "0.4.45"

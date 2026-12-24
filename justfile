@@ -876,10 +876,11 @@ verify-cold-start:
     # (portalcorp/pgvector_compiled) from GitHub's release-listing API
     # (api.github.com), never benefiting from a warm ~/.theseus cache (see
     # the doc block above). Unauthenticated, that API is capped at 60
-    # req/hr per source IP; a single cold EmbeddedEngine::start() costs a
-    # measured minimum of 6 such calls (paginated release listings for both
-    # artifacts — theseus-rs/postgresql-binaries alone pages 3 deep at
-    # per_page=100), so a handful of local runs in one hour exhausts it.
+    # req/hr per source IP; a single cold EmbeddedEngine::start() cost a
+    # measured minimum of 6 such calls under postgresql_archive 0.20.4
+    # (paginated release listings for both artifacts). 0.22.0 (#5118) asks for
+    # an exact version by tag first, so fewer are expected; not re-measured,
+    # and the paging fallback remains.
     # MEASURED: a real local run hit exactly this — `HTTP status client
     # error (403 Forbidden) for url
     # (https://api.github.com/repos/theseus-rs/postgresql-binaries/releases?page=1&per_page=100)`
@@ -969,14 +970,16 @@ verify-cold-start:
     # Known upstream defect (brain #4159). The SYMPTOM is MEASURED from main
     # CI run 39811906413: `version not found for '=16.4.0'` and
     # `VersionNotFound("=16.4.0")` / `VersionNotFound("=0.16.105")`. The
-    # CAUSE comes from reading the crate: postgresql_archive 0.20.4's
-    # `get_release` pages the releases list and stops at the first empty
-    # page, and the releases API intermittently answers 200 with `[]` for
-    # page 1. Both lookups show it: `=16.4.0` (Postgres, theseus-rs) and
-    # `=0.16.105` (pgvector). The pgvector path is MEASURED to register
-    # postgresql_archive's GitHub repository (postgresql_extensions 0.20.4,
-    # portal_corp/repository.rs:35-42), which shares `get_release`; it was not
-    # traced end to end. Accepted by Peter 2026-10-22 until #4161 (the #4018
+    # CAUSE comes from reading the crate: `get_release` pages the releases
+    # list and stops at the first empty page, and the releases API
+    # intermittently answers 200 with `[]` for page 1. postgresql_archive
+    # 0.22.0 (#5118) asks for an exact version by its tag first and falls back
+    # to that paging when the tag lookup returns no release, so the signature
+    # is narrowed, not gone. Both lookups can show it: `=16.4.0` (Postgres,
+    # theseus-rs) and `=0.16.105` (pgvector). The pgvector path is MEASURED to
+    # register postgresql_archive's GitHub repository (postgresql_extensions
+    # 0.22.0, portal_corp/repository.rs:35-42), which shares `get_release`; it
+    # was not traced end to end. Accepted by Peter 2026-10-22 until #4161 (the #4018
     # implementation) removes the download path; delete this block and the
     # branch below then.
     # The label names the SIGNATURE, not the cause: a repeat on re-run is NOT
