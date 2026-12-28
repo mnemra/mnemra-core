@@ -144,8 +144,8 @@ PG_TEST_FLAGS := "--test actors_entity --test admin_token --test admin_token_beh
 # pure host-code closed-schema validation over in-memory JSON payloads — no
 # embedded Postgres engine needed, so it belongs here, not in PG_TEST_FLAGS.
 # lint_engine_construction (Task 6, R-0032): source-parsing guard lint over
-# libs/mnemra-host/tests/ — no embedded Postgres engine needed, so it belongs
-# here, not in PG_TEST_FLAGS.
+# libs/mnemra-host/ test code — no embedded Postgres engine needed, so it
+# belongs here, not in PG_TEST_FLAGS.
 # NOTE (F10, dispatch 1713 review): lint_engine_construction also runs inside
 # verify-lint below (fast-fail alongside the other source lints) *and* here
 # via NONPG_TEST_FLAGS (verify-coverage-membership consistency). Deliberate
@@ -220,9 +220,10 @@ verify-lint:
         # feature added later is covered with no edit here); plugin clippy for
         # wasm32-wasip2; workspace-lints opt-in reconciliation (check_lints_optin);
         # fmt check (no --fix); WHERE-clause lint (R-0018-d) — every
-        # read-path host-fn must reference ctx.workspace_id; engine-construction
-        # guard lint (R-0032) — no EmbeddedEngine::start / start_embedded /
-        # postgresql_embedded outside the shared-engine fixture. (F10: this lint
+        # read-path host-fn must reference ctx.workspace_id; connection guard
+        # lint (R-0032) — no connection constructor, pool source or guarded
+        # environment read in test code outside the shared-engine fixture, and
+        # every process spawn under tests/ on an allowlist. (F10: this lint
         # also runs via NONPG_TEST_FLAGS below — deliberate double-run, see the
         # NOTE at NONPG_TEST_FLAGS's definition.)
         echo "GATE lint PASS"

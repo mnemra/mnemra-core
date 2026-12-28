@@ -534,7 +534,14 @@ mod tests {
     impl EnvVarGuard {
         /// Snapshot `key`'s current value (so it can be restored on drop).
         fn capture(key: &'static str) -> Self {
-            let prev = std::env::var(key).ok();
+            // Each read names its variable literally: the R-0032 guard refuses
+            // a read through a name it cannot see.
+            let prev = match key {
+                "HOME" => std::env::var("HOME"),
+                "MNEMRA_TOKEN_FILE" => std::env::var("MNEMRA_TOKEN_FILE"),
+                other => panic!("EnvVarGuard has no literal read for {other}"),
+            }
+            .ok();
             Self { key, prev }
         }
 

@@ -62,6 +62,29 @@ pub struct FixtureDatabase {
     pub pool: ServingPool,
 }
 
+/// A second pool of exactly one connection on the database `pool` serves, for a
+/// test whose subject is that one connection. `settings` are run-time
+/// parameters the connection starts with. Here because the fixture is the only
+/// test-side connection path (R-0032).
+///
+/// # Errors
+///
+/// Any connection error.
+#[allow(dead_code)] // only `coordination_session_plane` needs it
+pub async fn single_connection_pool(
+    pool: &PgPool,
+    settings: &[(&str, &str)],
+) -> Result<PgPool, sqlx::Error> {
+    let mut options = (*pool.connect_options()).clone();
+    if !settings.is_empty() {
+        options = options.options(settings.iter().copied());
+    }
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+}
+
 /// The binary-wide handle to the test backend.
 pub struct FixtureHandle {
     engine: EmbeddedEngine,

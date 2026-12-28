@@ -2799,9 +2799,7 @@ async fn a_blocked_session_lock_times_out_and_frees_its_connection() {
     .expect("take the session lock");
 
     // One connection only, so a connection still blocked server-side shows.
-    let single = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with((*w.pool.connect_options()).clone())
+    let single = shared_engine::single_connection_pool(&w.pool, &[])
         .await
         .expect("single-connection pool");
     let bound = Duration::from_secs(2);
@@ -2832,14 +2830,12 @@ async fn a_blocked_session_lock_times_out_and_frees_its_connection() {
 #[tokio::test]
 async fn a_coordination_write_is_read_committed_whatever_the_connection_default() {
     let w = Renewal::start().await;
-    let options = (*w.pool.connect_options())
-        .clone()
-        .options([("default_transaction_isolation", "repeatable read")]);
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("repeatable-read pool");
+    let pool = shared_engine::single_connection_pool(
+        &w.pool,
+        &[("default_transaction_isolation", "repeatable read")],
+    )
+    .await
+    .expect("repeatable-read pool");
     let (default_level,): (String,) = sqlx::query_as("SHOW transaction_isolation")
         .fetch_one(&pool)
         .await

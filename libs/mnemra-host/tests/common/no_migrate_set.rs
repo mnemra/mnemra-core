@@ -33,6 +33,10 @@
 //! `postgres_engine_cold_start` sits in neither — it runs as its own gate
 //! (`verify-cold-start`), which `_ci-verify-chain` wires separately.
 //!
+//! An entry excepts the engine symbols and the class (b) pool-source function
+//! only. It never excepts a connection constructor, an environment read or a
+//! process spawn (R-0032 as amended, #4161).
+//!
 //! # Entry granularity
 //!
 //! Two entry shapes, both `NoMigrateEntry` variants — a whole-binary entry
