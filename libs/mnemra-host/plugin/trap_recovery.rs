@@ -59,7 +59,7 @@ use wasmtime::component::Instance;
 
 use crate::plugin::component::HostState;
 use crate::plugin::limits::{EPOCH_DEADLINE, FUEL_LIMIT, MEMORY_MAX_BYTES};
-use crate::plugin::pool::PluginPool;
+use crate::plugin::pool::{PluginPool, SlotUnavailable};
 
 // ---------------------------------------------------------------------------
 // ResourceBudget — per-invocation fuel + epoch deadline
@@ -173,8 +173,15 @@ pub struct PluginExecError {
 }
 
 impl PluginExecError {
-    /// The stable error code: `"plugin_execution_timeout"` (epoch deadline) or
-    /// `"plugin_resource_exhausted"` (fuel exhaustion).
+    /// The stable error code.
+    ///
+    /// A call that was never run reports `"plugin_not_registered"`,
+    /// `"plugin_pool_busy"` (no slot freed within the wait),
+    /// `"plugin_supervisor_degraded"` (epoch-tick supervisor dead at hand-out)
+    /// or `"plugin_store_config_failed"`. A call that ran reports
+    /// `"plugin_execution_timeout"` (epoch deadline),
+    /// `"plugin_resource_exhausted"` (fuel exhaustion) or
+    /// `"plugin_invocation_failed"` (any other trap, or a host-fn panic).
     pub fn code(&self) -> &str {
         self.code
     }
@@ -265,7 +272,8 @@ const _: () = assert!(cfg!(panic = "unwind"));
 /// (no duplicated copy that production never executes).
 ///
 /// Steps:
-///   - borrow a live slot for `plugin_name` (missing plugin -> structured error);
+///   - borrow a live slot for `plugin_name`, waiting while all are taken (missing
+///     plugin, or no slot within the wait -> structured error);
 ///   - bind the host-derived `workspace_id` onto the store's `HostState` at the
 ///     single dispatch site (R-0006-b); trap fixtures ignore it harmlessly;
 ///   - apply the per-invocation budget (fuel + epoch, R-0007-g), fail-closed;
@@ -286,13 +294,37 @@ fn invoke_through_recovery<R>(
 ) -> Result<R, PluginExecError> {
     // Take the live instance OUT of a populated slot. The slot is now empty —
     // genuinely killed pending replacement — so a trap on this instance does not
-    // leave a stale live entry behind. A missing plugin is a structured error,
-    // never a panic.
+    // leave a stale live entry behind. A missing or busy plugin is a structured
+    // error, never a panic.
+    let asked = std::time::Instant::now();
     let mut live = match pool.take_live_invocation(plugin_name) {
-        Some(l) => l,
-        None => {
+        Ok(l) => l,
+        Err(unavailable) => {
+            let code = match unavailable {
+                SlotUnavailable::NotRegistered => "plugin_not_registered",
+                SlotUnavailable::Busy => {
+                    tracing::warn!(
+                        event = "plugin_pool_busy",
+                        plugin_id = %plugin_name,
+                        verb,
+                        waited_ms = asked.elapsed().as_millis() as u64,
+                        "no plugin slot was freed within the wait; the call did not run"
+                    );
+                    "plugin_pool_busy"
+                }
+                SlotUnavailable::SupervisorDegraded => {
+                    tracing::warn!(
+                        event = "plugin_supervisor_degraded",
+                        plugin_id = %plugin_name,
+                        verb,
+                        waited_ms = asked.elapsed().as_millis() as u64,
+                        "epoch-tick supervisor is degraded at slot hand-out; the call did not run"
+                    );
+                    "plugin_supervisor_degraded"
+                }
+            };
             return Err(PluginExecError {
-                code: "plugin_not_registered",
+                code,
                 plugin: plugin_name.to_owned(),
                 verb: verb.to_owned(),
                 violation: None,
@@ -805,5 +837,334 @@ mod tests {
                 forbidden
             );
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // #5166 — a call that finds every slot taken waits for one
+    // -----------------------------------------------------------------------
+
+    use crate::plugin::limits::EPOCH_DEADLINE;
+    use crate::plugin::pool::SLOT_WAIT;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::thread::{Scope, ScopedJoinHandle};
+    use std::time::{Duration, Instant};
+
+    /// The longest a caller may wait: one invocation's epoch deadline (10 ms
+    /// per tick).
+    const WAIT_BOUND: Duration = Duration::from_millis(EPOCH_DEADLINE * 10);
+
+    type Call = Result<(), PluginExecError>;
+
+    /// A second registered plugin, for the tests that need two sets of slots.
+    const OTHER_PLUGIN: &str = "panic_seam_other";
+
+    fn pool_with_two_noops() -> PluginPool {
+        let pool = pool_with_noop();
+        let component =
+            Component::new(pool.engine(), NOOP_WAT).expect("noop WAT component must compile");
+        pool.register_module(
+            OTHER_PLUGIN,
+            PANIC_TEST_VERSION,
+            &component,
+            &VerifiedGrants::deny_all(),
+        )
+        .expect("register_module must succeed for noop component");
+        pool
+    }
+
+    fn call_plugin(pool: &PluginPool, plugin: &str, export: impl FnOnce()) -> Call {
+        invoke_through_recovery(
+            pool,
+            plugin,
+            PANIC_TEST_VERB,
+            ResourceBudget::default(),
+            uuid::Uuid::nil(),
+            None,
+            |_store, _instance| {
+                export();
+                Ok(())
+            },
+        )
+    }
+
+    /// Start a call that keeps its slot until the returned sender is used or
+    /// dropped, and return once it holds the slot. Dropping on a failed assert
+    /// releases the holder, so a red test cannot hang the scope.
+    fn hold_slot<'s>(
+        scope: &'s Scope<'s, '_>,
+        pool: &'s PluginPool,
+        plugin: &'static str,
+        then_panic: bool,
+    ) -> (mpsc::Sender<()>, ScopedJoinHandle<'s, Call>) {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = scope.spawn(move || {
+            call_plugin(pool, plugin, move || {
+                entered_tx.send(()).expect("test thread is listening");
+                // A dropped sender releases too.
+                release_rx.recv().ok();
+                assert!(!then_panic, "seeded host-fn panic");
+            })
+        });
+        entered_rx.recv().expect("holder must get a slot");
+        (release_tx, holder)
+    }
+
+    /// Return once `count` calls are waiting, or once `finished` says the
+    /// callers returned without waiting (the assertions then report it).
+    fn until_waiting(pool: &PluginPool, count: usize, finished: impl Fn() -> bool) {
+        let give_up = Instant::now() + WAIT_BOUND / 2;
+        while pool.slot_waits.load(Ordering::SeqCst) < count && !finished() {
+            assert!(
+                Instant::now() < give_up,
+                "callers neither waited nor returned"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// A waiter that was never woken still finds the free slot when its wait
+    /// runs out, so completing is not enough: it must complete before that.
+    fn assert_woken_by_release(arrived_after: Instant) {
+        assert!(
+            arrived_after.elapsed() < WAIT_BOUND,
+            "the release must wake the waiter; it completed only when the wait ran out"
+        );
+    }
+
+    /// Given every slot is held, when one more call arrives and one slot is
+    /// released, then that call completes.
+    #[test]
+    fn waiting_call_completes_once_a_slot_is_released() {
+        let pool = pool_with_noop();
+        std::thread::scope(|scope| {
+            let mut holders: Vec<_> = (0..POOL_MAX)
+                .map(|_| hold_slot(scope, &pool, PANIC_TEST_PLUGIN, false))
+                .collect();
+            let started = Instant::now();
+            let waiter = scope.spawn(|| call_plugin(&pool, PANIC_TEST_PLUGIN, || {}));
+            until_waiting(&pool, 1, || waiter.is_finished());
+
+            holders.pop();
+
+            let result = waiter.join().expect("waiter must not panic");
+            assert_eq!(result.map_err(|e| e.code().to_owned()), Ok(()));
+            assert_woken_by_release(started);
+        });
+    }
+
+    /// A call that panics still returns its slot and wakes a waiter.
+    #[test]
+    fn waiting_call_completes_after_the_holding_call_panics() {
+        let pool = pool_with_noop();
+        std::thread::scope(|scope| {
+            let _holders: Vec<_> = (1..POOL_MAX)
+                .map(|_| hold_slot(scope, &pool, PANIC_TEST_PLUGIN, false))
+                .collect();
+            let (release, panicking) = hold_slot(scope, &pool, PANIC_TEST_PLUGIN, true);
+            let started = Instant::now();
+            let waiter = scope.spawn(|| call_plugin(&pool, PANIC_TEST_PLUGIN, || {}));
+            until_waiting(&pool, 1, || waiter.is_finished());
+
+            drop(release);
+
+            let failed = panicking.join().expect("the seam catches the panic");
+            assert_eq!(
+                failed.map_err(|e| e.code().to_owned()),
+                Err("plugin_invocation_failed".to_owned())
+            );
+            let result = waiter.join().expect("waiter must not panic");
+            assert_eq!(result.map_err(|e| e.code().to_owned()), Ok(()));
+            assert_woken_by_release(started);
+        });
+    }
+
+    /// More callers than slots all complete.
+    #[test]
+    fn every_caller_completes_when_callers_outnumber_slots() {
+        let pool = pool_with_noop();
+        std::thread::scope(|scope| {
+            let holders: Vec<_> = (0..POOL_MAX)
+                .map(|_| hold_slot(scope, &pool, PANIC_TEST_PLUGIN, false))
+                .collect();
+            let started = Instant::now();
+            let waiters: Vec<_> = (0..POOL_MAX * 3)
+                .map(|_| scope.spawn(|| call_plugin(&pool, PANIC_TEST_PLUGIN, || {})))
+                .collect();
+            until_waiting(&pool, waiters.len(), || {
+                waiters.iter().all(|w| w.is_finished())
+            });
+
+            drop(holders);
+
+            for waiter in waiters {
+                let result = waiter.join().expect("waiter must not panic");
+                assert_eq!(result.map_err(|e| e.code().to_owned()), Ok(()));
+            }
+            assert_woken_by_release(started);
+        });
+        assert_eq!(pool.slot_count(PANIC_TEST_PLUGIN), POOL_MAX);
+    }
+
+    /// A slot that never comes back (held, or emptied and not repopulated) must
+    /// not hold a caller forever: the wait runs out with the busy code.
+    #[test]
+    fn wait_that_runs_out_returns_the_busy_code() {
+        let pool = pool_with_noop();
+        std::thread::scope(|scope| {
+            let _holders: Vec<_> = (0..POOL_MAX)
+                .map(|_| hold_slot(scope, &pool, PANIC_TEST_PLUGIN, false))
+                .collect();
+
+            let started = Instant::now();
+            let result = call_plugin(&pool, PANIC_TEST_PLUGIN, || {});
+
+            assert_eq!(
+                result.map_err(|e| e.code().to_owned()),
+                Err("plugin_pool_busy".to_owned())
+            );
+            assert!(started.elapsed() >= WAIT_BOUND);
+            // The bound itself must not grow unnoticed.
+            assert_eq!(SLOT_WAIT, WAIT_BOUND);
+        });
+    }
+
+    /// An unregistered plugin has no slot to wait for.
+    #[test]
+    fn unregistered_plugin_fails_at_once_while_another_pool_is_full() {
+        let pool = pool_with_noop();
+        std::thread::scope(|scope| {
+            let _holders: Vec<_> = (0..POOL_MAX)
+                .map(|_| hold_slot(scope, &pool, PANIC_TEST_PLUGIN, false))
+                .collect();
+
+            let started = Instant::now();
+            let result = call_plugin(&pool, "no_such_plugin", || {});
+
+            assert_eq!(
+                result.map_err(|e| e.code().to_owned()),
+                Err("plugin_not_registered".to_owned())
+            );
+            assert!(started.elapsed() < WAIT_BOUND);
+            assert_eq!(pool.slot_waits.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    /// R-0007-h: a slot freed after the epoch-tick supervisor died must not be
+    /// handed to a call that was already waiting.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn waiting_call_is_refused_if_the_supervisor_dies_while_it_waits() {
+        let pool = pool_with_noop();
+        std::thread::scope(|scope| {
+            let holders: Vec<_> = (0..POOL_MAX)
+                .map(|_| hold_slot(scope, &pool, PANIC_TEST_PLUGIN, false))
+                .collect();
+            let waiter = scope.spawn(|| call_plugin(&pool, PANIC_TEST_PLUGIN, || {}));
+            until_waiting(&pool, 1, || waiter.is_finished());
+
+            pool.inject_epoch_death_for_test();
+            drop(holders);
+
+            let result = waiter.join().expect("waiter must not panic");
+            assert_eq!(
+                result.map_err(|e| e.code().to_owned()),
+                Err("plugin_supervisor_degraded".to_owned())
+            );
+        });
+    }
+
+    /// A release must reach a waiter of the plugin whose slot it filled while
+    /// another plugin's callers are also waiting. Waking one arbitrary waiter is
+    /// not enough. std does not fix the wake order, so both park orders run: a
+    /// single wake-up in first-in or last-in order picks a bystander in one.
+    #[test]
+    fn release_wakes_its_own_plugin_among_waiters_of_another() {
+        for wanted_parks_first in [true, false] {
+            let pool = pool_with_two_noops();
+            let pool = &pool;
+            std::thread::scope(|scope| {
+                let _bystander_holders: Vec<_> = (0..POOL_MAX)
+                    .map(|_| hold_slot(scope, pool, PANIC_TEST_PLUGIN, false))
+                    .collect();
+                let mut wanted_holders: Vec<_> = (0..POOL_MAX)
+                    .map(|_| hold_slot(scope, pool, OTHER_PLUGIN, false))
+                    .collect();
+                let mut order = vec![PANIC_TEST_PLUGIN; POOL_MAX - 1];
+                let wanted_at = if wanted_parks_first { 0 } else { order.len() };
+                order.insert(wanted_at, OTHER_PLUGIN);
+
+                let started = Instant::now();
+                let mut waiters = Vec::new();
+                for plugin in order {
+                    let waiter = scope.spawn(move || call_plugin(pool, plugin, || {}));
+                    until_waiting(pool, waiters.len() + 1, || waiter.is_finished());
+                    waiters.push(waiter);
+                }
+
+                wanted_holders.pop();
+
+                let result = waiters
+                    .remove(wanted_at)
+                    .join()
+                    .expect("waiter must not panic");
+                assert_eq!(result.map_err(|e| e.code().to_owned()), Ok(()));
+                assert_woken_by_release(started);
+            });
+        }
+    }
+
+    /// A poisoned pool lock must not cut a wait short: a wake-up for another
+    /// plugin leaves this caller waiting until the bound.
+    #[test]
+    fn wake_up_on_a_poisoned_lock_does_not_end_the_wait_early() {
+        let pool = pool_with_two_noops();
+        pool.poison_lock_for_test();
+        std::thread::scope(|scope| {
+            let _holders: Vec<_> = (0..POOL_MAX)
+                .map(|_| hold_slot(scope, &pool, PANIC_TEST_PLUGIN, false))
+                .collect();
+            let (release_other, other) = hold_slot(scope, &pool, OTHER_PLUGIN, false);
+
+            let started = Instant::now();
+            let waiter = scope.spawn(|| call_plugin(&pool, PANIC_TEST_PLUGIN, || {}));
+            until_waiting(&pool, 1, || waiter.is_finished());
+
+            // Filling the other plugin's slot wakes every waiter.
+            drop(release_other);
+            let other = other.join().expect("holder must not panic");
+            assert_eq!(other.map_err(|e| e.code().to_owned()), Ok(()));
+
+            let result = waiter.join().expect("waiter must not panic");
+            assert_eq!(
+                result.map_err(|e| e.code().to_owned()),
+                Err("plugin_pool_busy".to_owned())
+            );
+            assert!(started.elapsed() >= WAIT_BOUND);
+        });
+    }
+
+    /// R-0007-h: a dead supervisor with every slot still held reads as degraded,
+    /// not busy.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn dead_supervisor_with_every_slot_held_is_reported_when_the_wait_ends() {
+        let pool = pool_with_noop();
+        std::thread::scope(|scope| {
+            let _holders: Vec<_> = (0..POOL_MAX)
+                .map(|_| hold_slot(scope, &pool, PANIC_TEST_PLUGIN, false))
+                .collect();
+            let waiter = scope.spawn(|| call_plugin(&pool, PANIC_TEST_PLUGIN, || {}));
+            until_waiting(&pool, 1, || waiter.is_finished());
+
+            pool.inject_epoch_death_for_test();
+
+            let result = waiter.join().expect("waiter must not panic");
+            assert_eq!(
+                result.map_err(|e| e.code().to_owned()),
+                Err("plugin_supervisor_degraded".to_owned())
+            );
+        });
     }
 }

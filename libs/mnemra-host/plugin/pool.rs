@@ -7,7 +7,8 @@
 //! is populated with 3–5 instances per registered plugin type. Each invocation
 //! borrows a slot, executes, and returns it to the pool — no cross-call state
 //! is retained in the instance (R-0007-d: instances are reset or replaced, not
-//! re-used across tenant boundaries).
+//! re-used across tenant boundaries). A call that finds every slot of its plugin
+//! taken waits for one, for at most [`SLOT_WAIT`].
 //!
 //! # Task 21 scope
 //!
@@ -32,14 +33,15 @@
 //! At V0 this is structural: `PluginPool` has no `remove` or `unregister` method.
 //! A future task that adds dynamic plugin support must go through an ADR gate.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use wasmtime::component::{Component, Instance, Linker};
 use wasmtime::{Engine, Store};
 
 use crate::plugin::allowlist::VerifiedGrants;
 use crate::plugin::component::{self, HostState};
-use crate::plugin::epoch_thread::{EpochTickThread, HealthState};
+use crate::plugin::epoch_thread::{EpochTickThread, HealthState, TICK_INTERVAL};
 use crate::plugin::limits::{EPOCH_DEADLINE, FUEL_LIMIT, build_engine};
 
 // ---------------------------------------------------------------------------
@@ -51,6 +53,31 @@ pub const POOL_MIN: usize = 3;
 
 /// Maximum number of pre-initialised instances per plugin type (R-0016-a).
 pub const POOL_MAX: usize = 5;
+
+/// The longest a call waits for a slot: one invocation's epoch deadline
+/// (R-0007-b). A guest holding a slot is interrupted at that deadline, so a slot
+/// still taken after it is one the caller should not count on. Time a holder
+/// spends inside a host function is not interrupted and can exceed it. The 500
+/// ticks also take slightly longer than 5 s, since each sleeps at least 10 ms: a
+/// caller behind five runaway guests can give up just before their slots return.
+pub const SLOT_WAIT: Duration =
+    Duration::from_millis(TICK_INTERVAL.as_millis() as u64 * EPOCH_DEADLINE);
+
+/// Why no slot was handed to a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotUnavailable {
+    /// No plugin of that name is registered.
+    NotRegistered,
+    /// Every slot stayed taken or empty for all of [`SLOT_WAIT`].
+    Busy,
+    /// The epoch-tick supervisor is degraded (R-0007-h).
+    SupervisorDegraded,
+}
+
+fn has_free_slot(live: &[LiveModuleEntry], plugin_name: &str) -> bool {
+    live.iter()
+        .any(|e| e.plugin_name == plugin_name && e.slots.iter().any(Option::is_some))
+}
 
 // ---------------------------------------------------------------------------
 // LiveSlot — a Task-22 live, trappable instance slot
@@ -136,6 +163,14 @@ pub struct PluginPool {
     /// compiled `Component` + host `Linker` + POOL_MIN live instances usable by
     /// `invoke_with_recovery`.
     live_modules: Mutex<Vec<LiveModuleEntry>>,
+    /// Signalled, with `live_modules`, when a slot is filled again. One condvar
+    /// serves every plugin, so it is always `notify_all`: a single wake-up could
+    /// go to a caller of another plugin and be lost.
+    slot_filled: Condvar,
+    /// Counts calls that found every slot taken, so a unit test can tell that a
+    /// caller is waiting without sleeping.
+    #[cfg(test)]
+    pub(crate) slot_waits: std::sync::atomic::AtomicUsize,
 }
 
 impl PluginPool {
@@ -152,6 +187,9 @@ impl PluginPool {
             engine,
             epoch_thread,
             live_modules: Mutex::new(Vec::new()),
+            slot_filled: Condvar::new(),
+            #[cfg(test)]
+            slot_waits: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -193,6 +231,21 @@ impl PluginPool {
     #[doc(hidden)]
     pub fn inject_epoch_death_for_test(&self) {
         self.epoch_thread.inject_death_for_test();
+    }
+
+    /// Poison the pool lock, as a panic under it would, so a unit test can show
+    /// that a waiting call survives it. Needs a registered plugin.
+    #[cfg(test)]
+    pub(crate) fn poison_lock_for_test(&self) {
+        let panicked = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let live = self.live_modules.lock().unwrap_or_else(|e| e.into_inner());
+                    assert!(live.is_empty(), "seeded poison");
+                })
+                .join()
+        });
+        assert!(panicked.is_err() && self.live_modules.is_poisoned());
     }
 
     /// Returns a reference to the Wasmtime engine (for Task 23 component loading).
@@ -353,24 +406,76 @@ impl PluginPool {
     }
 
     /// Take the live instance out of the first populated slot for `plugin_name`
-    /// for an invocation (R-0016-c kill-and-replace step 1).
+    /// for an invocation (R-0016-c kill-and-replace step 1), waiting up to
+    /// [`SLOT_WAIT`] while none is populated.
     ///
     /// The slot is left EMPTY (`None`) — the caller runs the verb on the returned
     /// `LiveInvocation`, then calls `repopulate_slot` to instantiate a fresh
-    /// instance back into the slot before returning to its own caller. Returns
-    /// `None` if the plugin is not registered or has no populated slots.
-    pub fn take_live_invocation(&self, plugin_name: &str) -> Option<LiveInvocation> {
+    /// instance back into the slot before returning to its own caller.
+    ///
+    /// Blocks the calling thread; never call it from an async worker thread.
+    ///
+    /// # Errors
+    ///
+    /// [`SlotUnavailable`]: `NotRegistered` at once. Otherwise, once a slot is
+    /// free or the wait has run out, `SupervisorDegraded` if the epoch-tick
+    /// supervisor is degraded by then, whether or not a slot is free, and `Busy`
+    /// if it is healthy and no slot is.
+    pub fn take_live_invocation(
+        &self,
+        plugin_name: &str,
+    ) -> Result<LiveInvocation, SlotUnavailable> {
         let mut live = self.live_modules.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = live.iter_mut().find(|e| e.plugin_name == plugin_name)?;
+        if !live.iter().any(|e| e.plugin_name == plugin_name) {
+            return Err(SlotUnavailable::NotRegistered);
+        }
 
-        // Find the first populated slot index.
-        let slot_index = entry.slots.iter().position(|s| s.is_some())?;
-        // `take` the live entry out — the slot is now genuinely empty (killed
-        // pending replacement). `.get_mut` is used (not indexing) but the index
-        // came from `position` so it is in-bounds; still, be defensive.
-        let live_slot = entry.slots.get_mut(slot_index).and_then(Option::take)?;
+        #[cfg(test)]
+        if !has_free_slot(&live, plugin_name) {
+            self.slot_waits
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
 
-        Some(LiveInvocation {
+        // The condition is tested under the lock and the wait releases the lock
+        // atomically, so a slot filled in between cannot be missed. Not
+        // `wait_timeout_while`: on a poisoned mutex it returns at the first
+        // wake-up without testing the condition again.
+        let deadline = Instant::now() + SLOT_WAIT;
+        while !has_free_slot(&live, plugin_name) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            live = self
+                .slot_filled
+                .wait_timeout(live, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+
+        let entry = live
+            .iter_mut()
+            .find(|e| e.plugin_name == plugin_name)
+            .ok_or(SlotUnavailable::NotRegistered)?;
+        // Before the slot lookup: a dead supervisor with every slot held must
+        // read as degraded, not busy (R-0007-h).
+        if !self.can_invoke() {
+            return Err(SlotUnavailable::SupervisorDegraded);
+        }
+        // A slot filled just as the wait ran out is still taken: the slots, not
+        // the deadline, decide.
+        let slot_index = entry
+            .slots
+            .iter()
+            .position(Option::is_some)
+            .ok_or(SlotUnavailable::Busy)?;
+        let live_slot = entry
+            .slots
+            .get_mut(slot_index)
+            .and_then(Option::take)
+            .ok_or(SlotUnavailable::Busy)?;
+
+        Ok(LiveInvocation {
             store: live_slot.store,
             instance: live_slot.instance,
             plugin_id: entry.plugin_name.clone(),
@@ -419,6 +524,7 @@ impl PluginPool {
             && let Some(slot) = entry.slots.get_mut(slot_index)
         {
             *slot = Some(fresh);
+            self.slot_filled.notify_all();
         }
     }
 }

@@ -602,6 +602,11 @@ impl ServerHandler for MnemraMcpServer {
     ///   5. Dispatch: resolve verb to typed `content` call (R-0019-c/d).
     ///      Declared-but-no-export → NON_DISPATCHABLE_CODE (-4003).
     ///
+    /// Dispatch then waits for a plugin slot while all are taken (at most
+    /// `SLOT_WAIT`). No slot in that time → PLUGIN_POOL_BUSY_CODE (-4008). The
+    /// health check of step 4 is repeated when the slot is handed out
+    /// (SUPERVISOR_DEGRADED_CODE).
+    ///
     /// Returns `Err(ErrorData { code: AUTH_FAILURE_CODE, .. })` if the token
     /// is missing, invalid base64url, or not found in `admin_tokens`.
     ///
@@ -698,14 +703,13 @@ impl ServerHandler for MnemraMcpServer {
         // the distinct SUPERVISOR_DEGRADED code (-4006), not auth/permission/verb/
         // plugin-exec — which is what the distinctness guards in the test assert.
         //
-        // TRIPWIRE: V0 is MCP-only — server.rs is the sole invoke_content caller.
-        // When a second content-dispatching frontend (CLI/HTTP, T11+) lands, hoist
-        // this can_invoke() check into the shared invoke_content path so every
-        // frontend is gated (task #1702 scope).
+        // The shared invoke_content path repeats this check when it hands out a
+        // slot (`PluginPool::take_live_invocation`), so a second frontend is gated
+        // without this one. This gate refuses before any wait (task #1702).
         if !self.plugin_pool.can_invoke() {
             return Err(rmcp::model::ErrorData {
                 code: SUPERVISOR_DEGRADED_CODE,
-                message: "epoch-tick supervisor is degraded; plugin dispatch is unsafe".into(),
+                message: SUPERVISOR_DEGRADED_MESSAGE.into(),
                 data: None,
             });
         }
@@ -738,9 +742,10 @@ impl ServerHandler for MnemraMcpServer {
         }
 
         // Invoke the typed `content` export on a pooled component instance. The
-        // pool invoke is synchronous (wasmtime `Store` is not async) and may run
-        // until the epoch deadline on a trapping plugin, so it runs on a blocking
-        // thread to keep the async runtime free. The host-derived `workspace_id`
+        // pool invoke is synchronous (wasmtime `Store` is not async), may first
+        // wait up to 5 s for a slot and may then run until the epoch deadline on a
+        // trapping plugin, so it runs on a blocking thread to keep the async
+        // runtime free. The host-derived `workspace_id`
         // is bound onto the store inside `invoke_content` at the single dispatch
         // site (R-0006-b); the guest never supplies it (R-0006-e).
         let plugin_pool = Arc::clone(&self.plugin_pool);
@@ -830,7 +835,7 @@ impl ServerHandler for MnemraMcpServer {
         let duration_ms = dispatch_started.elapsed().as_millis() as u64;
 
         // Map the typed return into a `CallToolResult` (R2). On a plugin
-        // execution error (trap / not-registered), surface a structured MCP error
+        // execution error (trap / not-registered / no free slot), surface a structured MCP error
         // with a distinguishable code (R-0010-f) — never a vacuous `Ok`.
         //
         // R-0004-a / R-0020-g: every arm emits a `verb_metric` structured-log event
@@ -939,7 +944,8 @@ impl ServerHandler for MnemraMcpServer {
                 Ok(CallToolResult::success(vec![]))
             }
             Err(exec_err) => {
-                // R-0004-a: per-verb metric for plugin execution failures (trap / not-registered).
+                // R-0004-a: per-verb metric for plugin execution failures (trap /
+                // not-registered / no free slot).
                 tracing::warn!(
                     event = "verb_metric",
                     workspace_id = %workspace_id,
@@ -949,13 +955,37 @@ impl ServerHandler for MnemraMcpServer {
                     "plugin execution failed (R-0004-a)"
                 );
                 Err(rmcp::model::ErrorData {
-                    code: crate::mcp::errors::PLUGIN_EXEC_CODE,
-                    message: format!("plugin execution failed: {}", exec_err.code()).into(),
+                    code: exec_error_code(exec_err.code()),
+                    message: exec_error_message(exec_err.code()).into(),
                     data: None,
                 })
             }
         };
         result.map(CallToolResponse::from)
+    }
+}
+
+/// The JSON-RPC code for a `PluginExecError` code string.
+fn exec_error_code(code: &str) -> rmcp::model::ErrorCode {
+    match code {
+        "plugin_pool_busy" => crate::mcp::errors::PLUGIN_POOL_BUSY_CODE,
+        "plugin_supervisor_degraded" => SUPERVISOR_DEGRADED_CODE,
+        _ => crate::mcp::errors::PLUGIN_EXEC_CODE,
+    }
+}
+
+const SUPERVISOR_DEGRADED_MESSAGE: &str =
+    "epoch-tick supervisor is degraded; plugin dispatch is unsafe";
+
+/// The client-facing message for a `PluginExecError` code string. A call that
+/// never got a slot is not reported as a failed execution.
+fn exec_error_message(code: &str) -> String {
+    match code {
+        "plugin_pool_busy" => {
+            "plugin pool busy: no slot was freed in time; the call did not run".to_owned()
+        }
+        "plugin_supervisor_degraded" => SUPERVISOR_DEGRADED_MESSAGE.to_owned(),
+        _ => format!("plugin execution failed: {code}"),
     }
 }
 
@@ -991,4 +1021,52 @@ fn is_valid_ulid(s: &str) -> bool {
                 | b'V'..=b'Z'
         )
     })
+}
+
+#[cfg(test)]
+mod exec_error_code_tests {
+    use super::{exec_error_code, exec_error_message};
+    use crate::mcp::errors::{PLUGIN_EXEC_CODE, PLUGIN_POOL_BUSY_CODE, SUPERVISOR_DEGRADED_CODE};
+
+    /// #5166 / R-0010-f: a busy pool and a supervisor that died while the call
+    /// waited each keep their own code; every other failure stays -4004.
+    #[test]
+    fn busy_and_degraded_have_their_own_codes() {
+        assert_eq!(exec_error_code("plugin_pool_busy"), PLUGIN_POOL_BUSY_CODE);
+        // The number is the wire contract.
+        assert_eq!(
+            exec_error_code("plugin_pool_busy"),
+            rmcp::model::ErrorCode(-4008)
+        );
+        assert_eq!(
+            exec_error_code("plugin_supervisor_degraded"),
+            SUPERVISOR_DEGRADED_CODE
+        );
+        for code in [
+            "plugin_not_registered",
+            "plugin_invocation_failed",
+            "plugin_execution_timeout",
+            "plugin_resource_exhausted",
+            "plugin_store_config_failed",
+        ] {
+            assert_eq!(exec_error_code(code), PLUGIN_EXEC_CODE, "{code}");
+        }
+    }
+
+    /// A call that never ran must not say its execution failed.
+    #[test]
+    fn a_call_that_never_ran_has_its_own_message() {
+        assert_eq!(
+            exec_error_message("plugin_pool_busy"),
+            "plugin pool busy: no slot was freed in time; the call did not run"
+        );
+        assert_eq!(
+            exec_error_message("plugin_supervisor_degraded"),
+            "epoch-tick supervisor is degraded; plugin dispatch is unsafe"
+        );
+        assert_eq!(
+            exec_error_message("plugin_not_registered"),
+            "plugin execution failed: plugin_not_registered"
+        );
+    }
 }

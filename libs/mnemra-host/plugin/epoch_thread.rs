@@ -55,7 +55,7 @@ use crate::plugin::limits::EPOCH_DEADLINE;
 // ---------------------------------------------------------------------------
 
 /// Tick interval — 10 ms between epoch increments (R-0007-b).
-const TICK_INTERVAL: Duration = Duration::from_millis(10);
+pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Minimum interval between supervised restarts — 60 s (R-0007-h backoff).
 const RESTART_BACKOFF: Duration = Duration::from_secs(60);

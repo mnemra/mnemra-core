@@ -13,6 +13,8 @@
 //!   -4004 : PLUGIN_EXEC_CODE          — plugin execution error (trap / not-registered)
 //!   -4005 : VERB_NOT_EXPOSED_CODE     — verb not in manifest verbs list (R-0010-d)
 //!   -4006 : SUPERVISOR_DEGRADED_CODE  — epoch-tick supervisor degraded; dispatch unsafe (R-0007-h)
+//!   -4007 : query scan timeout        — defined in `server.rs` (R-0020-d)
+//!   -4008 : PLUGIN_POOL_BUSY_CODE     — no plugin slot freed within the wait; nothing ran
 
 use rmcp::model::ErrorCode;
 
@@ -55,6 +57,11 @@ pub const NON_DISPATCHABLE_CODE: ErrorCode = ErrorCode(-4003);
 /// failure from a pre-dispatch rejection (R-0010-f).
 pub const PLUGIN_EXEC_CODE: ErrorCode = ErrorCode(-4004);
 
+/// Plugin pool busy: every slot of the plugin stayed taken for the whole bounded
+/// wait. The call ran no plugin code, so it is safe to send again. Distinct from
+/// `PLUGIN_EXEC_CODE`, which reports a call that failed (R-0010-f).
+pub const PLUGIN_POOL_BUSY_CODE: ErrorCode = ErrorCode(-4008);
+
 /// Verb not exposed: the requested verb is absent from the plugin manifest's
 /// declared `verbs` list (R-0010-d, R-0010-f class verb-not-found).
 ///
@@ -66,24 +73,26 @@ pub const PLUGIN_EXEC_CODE: ErrorCode = ErrorCode(-4004);
 ///   -4001 AUTH_FAILURE_CODE      — bad/missing token
 ///   -4002 PERMISSION_DENIED_CODE — valid token, wrong role (R-0009)
 ///   -4003 NON_DISPATCHABLE_CODE  — verb declared in manifest, no typed export
-///   -4004 PLUGIN_EXEC_CODE       — execution-time trap / pool miss
+///   -4004 PLUGIN_EXEC_CODE       — execution-time trap / plugin not registered
 pub const VERB_NOT_EXPOSED_CODE: ErrorCode = ErrorCode(-4005);
 
 /// Supervisor degraded: the epoch-tick thread is not healthy; plugin dispatch
 /// is unsafe (R-0007-h).
 ///
 /// Returned from `call_tool` when `pool.can_invoke()` returns `false` — the
-/// epoch-tick supervisor has died or been degraded. This is a security control:
+/// epoch-tick supervisor has died or been degraded — either at the pre-dispatch
+/// gate or when a plugin slot is handed out, which may be after a wait for one.
+/// This is a security control:
 /// the gate FAILS CLOSED (refuses, never passes through on error).
 ///
-/// Placed after the manifest-verbs membership gate (-4005) and before
-/// `invoke_content` — a degraded supervisor blocks a valid, authorized,
+/// The gate is placed after the manifest-verbs membership gate (-4005) and
+/// before `invoke_content` — a degraded supervisor blocks a valid, authorized,
 /// dispatchable request at the pre-dispatch chokepoint.
 ///
 /// Distinct from:
 ///   -4001 AUTH_FAILURE_CODE         — bad/missing token
 ///   -4002 PERMISSION_DENIED_CODE    — valid token, wrong role
 ///   -4003 NON_DISPATCHABLE_CODE     — verb declared, no typed export
-///   -4004 PLUGIN_EXEC_CODE          — execution-time trap / pool miss
+///   -4004 PLUGIN_EXEC_CODE          — execution-time trap / plugin not registered
 ///   -4005 VERB_NOT_EXPOSED_CODE     — verb absent from manifest verbs list
 pub const SUPERVISOR_DEGRADED_CODE: ErrorCode = ErrorCode(-4006);
