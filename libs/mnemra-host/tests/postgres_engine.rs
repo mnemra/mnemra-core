@@ -533,8 +533,7 @@ fn fixture_watchdog_exits_101_when_no_call_for_limit() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let exe = std::env::current_exe().expect("current_exe");
-    let mut child = Command::new(exe)
+    let mut child = Command::new(std::env::current_exe().expect("current_exe"))
         .args([
             "--exact",
             "watchdog_child_idle_forever",
