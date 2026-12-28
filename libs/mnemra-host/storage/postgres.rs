@@ -37,6 +37,7 @@
 //! The application role (`mnemra_app`) owns no BYPASSRLS / superuser privilege,
 //! satisfying P-0010's V0.1+ RLS preconditions.
 
+pub mod connection_url;
 pub mod engine;
 
 use super::{Record, Storage, Transaction, WorkspaceId};
