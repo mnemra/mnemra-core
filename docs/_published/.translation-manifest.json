@@ -249,8 +249,8 @@
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "96ff64fc73974a7c2950b474f6c5c20a9a2d0c5df09c260e2c3169fa67f7dbc7",
-      "translated_at": "2026-10-31T16:35:52Z"
+      "source_sha256": "3557df4d460756032eda44f0c24e4b808f02e8ba576a9e08409cb68bdd865aff",
+      "translated_at": "2026-12-28T17:23:55Z"
     },
     "intent/mnemra-core-frame.md": {
       "primary_audience": "agent",
