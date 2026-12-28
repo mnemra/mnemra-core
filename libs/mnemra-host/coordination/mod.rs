@@ -104,9 +104,8 @@ pub enum CoordinationOp {
     Release,
     /// `claim takeover`.
     Takeover,
-    /// `claim list` (Task 5 b2) — a READ, never routed through `run_write`;
-    /// logged via [`write_path::log_read_outcome`] instead of
-    /// [`write_path::PgCoordinationStore::run_write`]'s own emission.
+    /// `claim list` (Task 5 b2) — a READ, run through
+    /// `PgCoordinationStore::run_read` and op-logged as a read.
     ClaimList,
     /// `message send`.
     Send,

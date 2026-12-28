@@ -1,21 +1,25 @@
 //! The privileged coordination-write seam and its transaction handle.
 //!
-//! Decision hidden: **the end-to-end shape of a guaranteed coordination write.**
-//! [`PgCoordinationStore::run_write`] owns the timeout bound, the outbox-audit
-//! flush, and the fail-closed [`Unavailable`] mapping; the caller's body owns
-//! only the state transition and audit staging. The scoped-closure shape (the
-//! body runs on a machinery-owned txn) is what lets a single
-//! `tokio::time::timeout` cancel the whole write — pool acquire included — in
-//! green; a two-call begin/commit API could not enforce that end-to-end bound.
+//! Decision hidden: **the end-to-end shape of a guaranteed coordination
+//! operation.** [`PgCoordinationStore`] owns the timeout bound, the
+//! per-session serialization, the attachment renewal, the outbox-audit flush,
+//! and the fail-closed [`Unavailable`] mapping; the caller's body owns only
+//! the state transition and audit staging. The scoped-closure shape (the body
+//! runs on a machinery-owned txn) is what lets a single
+//! `tokio::time::timeout` cancel the whole operation — pool acquire included —
+//! in green; a two-call begin/commit API could not enforce that end-to-end
+//! bound.
 //!
-//! **Status (Task 3 sub-run c-green):** the guarantees are filled. `run_write`
-//! wraps `{ begin → body → flush audit → commit }` in one
-//! `tokio::time::timeout(write_timeout, …)` (pool-acquire included in the
-//! bound, R-0074-b); a `Commit` body's staged audit rows are flushed into the
-//! `coordination_audit` outbox on the SAME txn before the one COMMIT
-//! (R-0075-c emit-guarantee — a flush failure rolls the whole txn back); a
-//! `Refuse` rolls back with no audit; a body [`StorageFailure`] or an elapsed
-//! bound surfaces as a structured [`Unavailable`], never silent (R-0074-a).
+//! **Status (Task 3 sub-run c-green):** the guarantees are filled.
+//! `run_write` and `run_read` (`claim list`) share one path, which wraps
+//! `{ begin → session lock → body → renew attachment → flush audit → commit }`
+//! in one `tokio::time::timeout(write_timeout, …)` (pool-acquire and the lock
+//! wait included in the bound, R-0074-b); a `Commit` body's staged audit rows
+//! are flushed into the `coordination_audit` outbox on the SAME txn before the
+//! one COMMIT (R-0075-c emit-guarantee — a flush failure rolls the whole txn
+//! back); a `Refuse` rolls back with no renewal and no audit; a body
+//! [`StorageFailure`] or an elapsed bound surfaces as a structured
+//! [`Unavailable`], never silent (R-0074-a).
 //! Every outcome (commit, refusal, unavailable) emits one op-log entry
 //! (R-0075-a) via [`log_outcome`], carrying the acting coordination actor
 //! (via [`CoordinationTxn::record_acting_actor`], additive seam,
@@ -34,6 +38,7 @@ use uuid::Uuid;
 
 use crate::auth::workspace_ctx::WorkspaceCtx;
 use crate::coordination::COORDINATION_TARGET;
+use crate::coordination::CoordinationConfig;
 use crate::coordination::CoordinationOp;
 use crate::coordination::audit::AuditRecord;
 
@@ -134,10 +139,33 @@ impl Refusal {
 /// empty-success, never silent retry.
 #[derive(Debug)]
 pub enum Unavailable {
-    /// The end-to-end write bound elapsed (pool acquire included).
+    /// The end-to-end write bound elapsed (pool acquire included), or the
+    /// server ended a lock wait first (`lock_timeout`, SQLSTATE 55P03).
     Timeout { op: CoordinationOp, bound: Duration },
     /// A storage acquire / begin / commit failure.
     Store(Box<dyn Error + Send + Sync>),
+}
+
+impl Unavailable {
+    /// A lock wait the server ended (`lock_timeout`, SQLSTATE 55P03) is the
+    /// write bound elapsing, so it surfaces as [`Unavailable::Timeout`].
+    fn lock_timeout_as_timeout(self, op: CoordinationOp, bound: Duration) -> Self {
+        let Unavailable::Store(error) = self else {
+            return self;
+        };
+        let mut cause: Option<&(dyn Error + 'static)> = Some(error.as_ref());
+        while let Some(current) = cause {
+            let code = current
+                .downcast_ref::<sqlx::Error>()
+                .and_then(sqlx::Error::as_database_error)
+                .and_then(|db| db.code());
+            if code.as_deref() == Some("55P03") {
+                return Unavailable::Timeout { op, bound };
+            }
+            cause = current.source();
+        }
+        Unavailable::Store(error)
+    }
 }
 
 impl std::fmt::Display for Unavailable {
@@ -163,9 +191,10 @@ impl Error for Unavailable {
     }
 }
 
-/// Body-internal storage error. The machinery maps it to [`Unavailable::Store`],
-/// keeping it DISTINCT from [`Refusal`] so a body cannot launder a real storage
-/// failure as a refusal (or vice-versa).
+/// Body-internal storage error. The machinery maps it to [`Unavailable::Store`]
+/// (to [`Unavailable::Timeout`] where the cause is a lock wait the server
+/// ended, SQLSTATE 55P03), keeping it DISTINCT from [`Refusal`] so a body cannot
+/// launder a real storage failure as a refusal (or vice-versa).
 #[derive(Debug)]
 pub struct StorageFailure(pub Box<dyn Error + Send + Sync>);
 
@@ -205,11 +234,15 @@ pub enum CoordinationFault {
 pub struct PgCoordinationStore {
     pool: Arc<PgPool>,
     /// End-to-end write bound (config-set, not a const — two-tier config lock +
-    /// CI-speed AC testability). The `tokio::time::timeout` bound `run_write`
-    /// wraps `{ begin → body → flush → commit }` in (R-0074-b).
+    /// CI-speed AC testability). The `tokio::time::timeout` bound around the
+    /// whole of [`Self::run_in_txn`]'s transaction (R-0074-b).
     write_timeout: Duration,
-    /// Injected write-path fault (test seam), consulted by `run_write`'s fault
-    /// check-sites.
+    /// Attachment idle-expiry TTL (R-0064-d): every committed operation moves
+    /// the acting session's attachment expiry to at least this far past the
+    /// store clock.
+    attachment_ttl: Duration,
+    /// Injected write-path fault (test seam), consulted by the fault
+    /// check-sites in [`Self::run_in_txn`].
     #[cfg(feature = "test-hooks")]
     injected_fault: Option<CoordinationFault>,
 }
@@ -267,14 +300,23 @@ fn escape_like_literal(raw: &str) -> String {
 
 impl PgCoordinationStore {
     /// Construct a store over `pool` with the end-to-end write bound
-    /// `write_timeout` (default 10 s; §Numeric calibrations).
+    /// `write_timeout` (default 10 s; §Numeric calibrations). The attachment
+    /// TTL is the [`CoordinationConfig`] default until
+    /// [`Self::with_attachment_ttl`] overrides it.
     pub fn new(pool: Arc<PgPool>, write_timeout: Duration) -> Self {
         PgCoordinationStore {
             pool,
             write_timeout,
+            attachment_ttl: CoordinationConfig::default().attachment_ttl,
             #[cfg(feature = "test-hooks")]
             injected_fault: None,
         }
+    }
+
+    /// Set the configured attachment TTL that renewal extends to.
+    pub(crate) fn with_attachment_ttl(mut self, attachment_ttl: Duration) -> Self {
+        self.attachment_ttl = attachment_ttl;
+        self
     }
 
     /// Read the workspace's live, non-`actor:`-family leases for a `poll`
@@ -334,52 +376,6 @@ impl PgCoordinationStore {
             .collect())
     }
 
-    /// Resolve the session's live attached actor (R-0064-e) as a short-lived
-    /// pool read — the `claim list` read path (Task 5 b2) uses this instead
-    /// of [`coordination::leases::resolve_acting_actor`]'s
-    /// `&mut CoordinationTxn`-taking sibling, because `list` performs no
-    /// state transition and must NOT open a `run_write` transaction (build
-    /// plan §3.0/§3.3 cross-dispatch item 3). Same query, same "live" rule
-    /// (non-terminal, unexpired at the store clock, `actor:`-family), run
-    /// against a direct pool connection rather than a txn — intentional
-    /// duplication, mirrored from the read-vs-write split
-    /// [`Self::live_leases_for_workspace`] already establishes for the poll
-    /// path's own read half.
-    ///
-    /// `Ok(Ok(..))` on a live attachment (actor id + role-instance name,
-    /// joined in the same query so callers need no follow-up round-trip);
-    /// `Ok(Err(Refusal::NotAttached))` when none exists; `Err(Unavailable)`
-    /// on a query failure (fail-closed, R-0074-a's posture extended to this
-    /// read).
-    pub(crate) async fn resolve_acting_actor_for_read(
-        &self,
-        ctx: &WorkspaceCtx,
-        session_id: Uuid,
-    ) -> Result<Result<(Uuid, String), Refusal>, Unavailable> {
-        let row: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT l.holder_actor_id, a.name
-               FROM leases l
-               JOIN actors a
-                 ON a.id = l.holder_actor_id
-                AND a.workspace_id = l.workspace_id
-              WHERE l.workspace_id = $1
-                AND l.session_id = $2
-                AND l.resource LIKE 'actor:%'
-                AND l.terminal_state IS NULL
-                AND l.expires_at > now()",
-        )
-        .bind(ctx.workspace_id())
-        .bind(session_id)
-        .fetch_optional(self.pool.as_ref())
-        .await
-        .map_err(|e| Unavailable::Store(Box::new(e)))?;
-
-        Ok(match row {
-            Some((actor_id, role_instance)) => Ok((actor_id, role_instance)),
-            None => Err(Refusal::NotAttached),
-        })
-    }
-
     /// Read the workspace's live, non-`actor:`-family leases for `claim list`
     /// (R-0073-a/R-0067-c), with optional `family`/`resource_prefix` filters
     /// (§API Contract `list`) — a sibling to
@@ -418,11 +414,10 @@ impl PgCoordinationStore {
     /// such `resource` prefix exists in the table — unchanged from before
     /// this fix.
     pub(crate) async fn list_leases(
-        &self,
-        ctx: &WorkspaceCtx,
+        tx: &mut CoordinationTxn,
         family: Option<&str>,
         resource_prefix: Option<&str>,
-    ) -> Result<Vec<LiveLeaseRow>, Unavailable> {
+    ) -> Result<Vec<LiveLeaseRow>, StorageFailure> {
         // Literal-prefix escaping (b2 review L-1): both filters are
         // documented as literal-prefix strings, but the raw caller value was
         // bound directly ahead of a `%`-suffixed LIKE pattern — a `%`/`_` in
@@ -449,12 +444,12 @@ impl PgCoordinationStore {
                     AND ($3::text IS NULL OR l.resource LIKE $3::text || '%' ESCAPE '\\')
                   ORDER BY l.acquired_at, l.id",
         )
-        .bind(ctx.workspace_id())
+        .bind(tx.workspace_id())
         .bind(family_escaped)
         .bind(resource_prefix_escaped)
-        .fetch_all(self.pool.as_ref())
+        .fetch_all(tx.conn())
         .await
-        .map_err(|e| Unavailable::Store(Box::new(e)))?;
+        .map_err(|e| StorageFailure(Box::new(e)))?;
 
         Ok(rows
             .into_iter()
@@ -494,13 +489,17 @@ impl PgCoordinationStore {
     /// state transition on the handed-in txn and returns a [`WriteResult`],
     /// staging any audit rows via [`CoordinationTxn::stage_audit`].
     ///
-    /// Shape: `{ begin → body → flush staged audit → commit }`, the whole
+    /// Shape: `{ begin → session lock → body → renew attachment → flush staged
+    /// audit → commit }` ([`Self::run_in_txn`]), the whole
     /// thing wrapped in one `tokio::time::timeout(self.write_timeout, …)` —
     /// pool-acquire (`begin`) is INSIDE the bound, so the coordination path's
     /// own timeout dominates a slow/unreachable storage pool rather than
     /// inheriting the pool's own (possibly much longer) acquire timeout
     /// (R-0074-b). Outcomes:
-    /// - `Commit`: staged audit flushed into the `coordination_audit` outbox
+    /// - `Commit`: the calling session's live attachment is renewed on the
+    ///   SAME txn (R-0064-d; see
+    ///   [`CoordinationTxn::renew_session_attachment`]), staged audit flushed
+    ///   into the `coordination_audit` outbox
     ///   on the SAME txn, then ONE commit (R-0075-c outbox composition). A
     ///   flush failure (real, or the injected `AuditEmitFail` fault) means the
     ///   txn is never committed — it rolls back on drop, so the state
@@ -510,9 +509,9 @@ impl PgCoordinationStore {
     /// - A body [`StorageFailure`], a `begin`/commit/flush storage error, the
     ///   injected `StoreUnavailable` fault (short-circuits before `begin` —
     ///   nothing is ever committed), or an elapsed bound: surfaces as a
-    ///   structured [`Unavailable`], never silent (R-0074-a). The elapsed-bound
-    ///   case is the only source of `Unavailable::Timeout`; every other path
-    ///   maps to `Unavailable::Store`.
+    ///   structured [`Unavailable`], never silent (R-0074-a). An elapsed bound,
+    ///   or a lock wait the server ended (`lock_timeout`, SQLSTATE 55P03), is
+    ///   `Unavailable::Timeout`; every other path maps to `Unavailable::Store`.
     ///
     /// Every outcome (commit, refusal, unavailable) emits one op-log entry via
     /// [`log_outcome`] before returning (R-0075-a, refusals included).
@@ -527,8 +526,51 @@ impl PgCoordinationStore {
             &'t mut CoordinationTxn,
         ) -> BoxFuture<'t, Result<WriteResult<T>, StorageFailure>>,
     {
+        let (result, acting_actor) = self.run_in_txn(ctx, op, body).await;
+        log_outcome(op, ctx.workspace_id(), ctx.token_id, acting_actor, &result);
+        result
+    }
+
+    /// As [`Self::run_write`] for an operation with no state transition of its
+    /// own (`claim list`): the same transaction, bound and attachment renewal,
+    /// op-logged as a read.
+    pub(crate) async fn run_read<T, F>(
+        &self,
+        ctx: &WorkspaceCtx,
+        op: CoordinationOp,
+        body: F,
+    ) -> Result<WriteResult<T>, Unavailable>
+    where
+        F: for<'t> FnOnce(
+            &'t mut CoordinationTxn,
+        ) -> BoxFuture<'t, Result<WriteResult<T>, StorageFailure>>,
+    {
+        let (result, acting_actor) = self.run_in_txn(ctx, op, body).await;
+        log_read_outcome(op, ctx.workspace_id(), ctx.token_id, acting_actor, &result);
+        result
+    }
+
+    /// The one path every transactional coordination operation commits through,
+    /// so no action can skip the attachment renewal. Returns the outcome and
+    /// the acting actor the body recorded; the caller op-logs it.
+    async fn run_in_txn<T, F>(
+        &self,
+        ctx: &WorkspaceCtx,
+        op: CoordinationOp,
+        body: F,
+    ) -> (Result<WriteResult<T>, Unavailable>, Option<Uuid>)
+    where
+        F: for<'t> FnOnce(
+            &'t mut CoordinationTxn,
+        ) -> BoxFuture<'t, Result<WriteResult<T>, StorageFailure>>,
+    {
         let workspace_id = ctx.workspace_id();
-        let token_id = ctx.token_id;
+        // The V0 session identity is the calling token's id.
+        let session_id = ctx.token_id;
+        let attachment_ttl = self.attachment_ttl;
+        // Below the end-to-end bound, so the server ends a lock wait before the
+        // client gives up on it (see `lock_session`).
+        let lock_timeout = self.write_timeout * 4 / 5;
 
         // Fault check-site: force the store unavailable BEFORE any txn begins
         // — nothing is ever committed, no audit row lands. Mirrors the
@@ -541,11 +583,9 @@ impl PgCoordinationStore {
                 "test-hooks: injected coordination store-unavailable fault \
                  (CoordinationFault::StoreUnavailable) — no txn was opened"
                     .into();
-            let result = Err(Unavailable::Store(injected));
             // No `tx` was ever opened here — nothing for a body to have
             // recorded an actor into.
-            log_outcome(op, workspace_id, token_id, None, &result);
-            return result;
+            return (Err(Unavailable::Store(injected)), None);
         }
 
         #[cfg(feature = "test-hooks")]
@@ -559,7 +599,14 @@ impl PgCoordinationStore {
         // when the bound elapsed / the store was unavailable before `begin`
         // ever produced a `tx` to record into.
         let attempt = tokio::time::timeout(self.write_timeout, async move {
-            let mut tx = match self.pool.begin().await {
+            // The session lock followed by a plain read is only sound where
+            // each statement takes a fresh snapshot, so the level is stated
+            // here and not left to the server's default.
+            let mut tx = match self
+                .pool
+                .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+                .await
+            {
                 Ok(txn) => CoordinationTxn {
                     txn,
                     workspace_id,
@@ -568,6 +615,10 @@ impl PgCoordinationStore {
                 },
                 Err(e) => return (Err(Unavailable::Store(Box::new(e))), None),
             };
+
+            if let Err(e) = CoordinationTxn::lock_session(&mut tx, session_id, lock_timeout).await {
+                return (Err(Unavailable::Store(Box::new(e))), None);
+            }
 
             match body(&mut tx).await {
                 Ok(WriteResult::Commit(value)) => {
@@ -584,6 +635,15 @@ impl PgCoordinationStore {
                              to fail, whole txn rolled back"
                                 .into();
                         return (Err(Unavailable::Store(injected)), acting_actor);
+                    }
+                    if let Err(e) = CoordinationTxn::renew_session_attachment(
+                        &mut tx,
+                        session_id,
+                        attachment_ttl,
+                    )
+                    .await
+                    {
+                        return (Err(Unavailable::Store(Box::new(e))), acting_actor);
                     }
                     match tx.flush_staged_audit().await {
                         Ok(_flushed) => match tx.txn.commit().await {
@@ -603,15 +663,19 @@ impl PgCoordinationStore {
                 Ok(WriteResult::Refuse(refusal)) => {
                     (Ok(WriteResult::Refuse(refusal)), tx.acting_actor)
                 }
-                // A body storage failure maps to `Unavailable::Store` —
-                // rollback (implicit txn drop).
+                // A body storage failure maps to `Unavailable::Store`, or
+                // below to `Timeout` for a lock wait the server ended (55P03)
+                // — rollback (implicit txn drop).
                 Err(failure) => (Err(Unavailable::Store(failure.0)), tx.acting_actor),
             }
         })
         .await;
 
-        let (result, acting_actor) = match attempt {
-            Ok(inner) => inner,
+        match attempt {
+            Ok((result, acting_actor)) => (
+                result.map_err(|u| u.lock_timeout_as_timeout(op, self.write_timeout)),
+                acting_actor,
+            ),
             // The end-to-end bound elapsed (pool-acquire included, since
             // `begin` runs inside the wrapped future) — the coordination
             // path's own timeout, never the storage pool's. The whole
@@ -625,10 +689,7 @@ impl PgCoordinationStore {
                 }),
                 None,
             ),
-        };
-
-        log_outcome(op, workspace_id, token_id, acting_actor, &result);
-        result
+        }
     }
 }
 
@@ -719,37 +780,21 @@ fn log_outcome<T>(
     }
 }
 
-/// Op-log emission for a coordination READ that is not routed through
-/// [`PgCoordinationStore::run_write`] (R-0075-a) — `claim list` (Task 5 b2,
-/// Q2 decision) is the first consumer; Task 7's `message list` is the next.
+/// Op-log emission for a coordination READ
+/// ([`PgCoordinationStore::run_read`], R-0075-a) — `claim list` is the first
+/// consumer.
 ///
-/// Mirrors [`log_outcome`]'s Commit/Refuse/Unavailable arms exactly — same
-/// structured fields (`op`, `workspace_id`, `token_id`, `actor_id`,
-/// `outcome`, and `reason_code` on refusals/unavailability) on the same
-/// [`COORDINATION_TARGET`] stream — but with its OWN `tracing` emit using
-/// read-appropriate message text ("coordination read …", not "coordination
-/// write …"). Before this (b2 review Nit-1), this function delegated
-/// straight to `log_outcome`, so a `list` logged the literal string
-/// "coordination write committed" — misleading for a read. `log_outcome`
-/// ITSELF IS UNCHANGED (zero lines modified), so every existing write op's
-/// emitted fields stay byte-identical (the Q2 constraint: Warden verifies
-/// this specifically). `T = ()`: a read never "commits" a state transition —
-/// a successful list's own leases are the response body, not an op-log field
-/// — so its success case is logged via the same `WriteResult::Commit(())`
-/// shape a write's commit already renders, and a read-side refusal
-/// (`not_attached`/`reserved_family`) via the same `WriteResult::Refuse`
-/// shape. Callers construct the `Result` themselves (mirroring `run_write`'s
-/// own construction just above `log_outcome`'s call site) so this helper
-/// adds no new outcome vocabulary. The acceptance tests assert `op=ClaimList`
-/// co-occurring with `actor_id`/`reason_code` on the SAME line
-/// (`logs_assert`), never the message text — so changing the message here is
-/// safe.
-pub(crate) fn log_read_outcome(
+/// Same structured fields and [`COORDINATION_TARGET`] stream as
+/// [`log_outcome`], with read-appropriate message text ("coordination read …",
+/// never "coordination write …"). The acceptance tests assert `op=ClaimList`
+/// co-occurring with `actor_id`/`reason_code` on the same line, never the
+/// message text.
+fn log_read_outcome<T>(
     op: CoordinationOp,
     workspace_id: Uuid,
     token_id: Uuid,
     acting_actor: Option<Uuid>,
-    result: &Result<WriteResult<()>, Unavailable>,
+    result: &Result<WriteResult<T>, Unavailable>,
 ) {
     match result {
         Ok(WriteResult::Commit(_)) => {
@@ -817,7 +862,7 @@ pub struct CoordinationTxn {
     staged_audit: Vec<AuditRecord>,
     /// The acting coordination actor, recorded by the body once
     /// resolved/minted (via [`Self::record_acting_actor`]). Read by
-    /// [`PgCoordinationStore::run_write`] and surfaced on the op-log entry
+    /// [`PgCoordinationStore::run_in_txn`] and surfaced on the op-log entry
     /// (R-0075-a actor attribution). `None` when the body never resolved an
     /// actor (e.g. a pre-resolution refusal) — see `record_acting_actor` doc.
     acting_actor: Option<Uuid>,
@@ -834,11 +879,11 @@ impl CoordinationTxn {
     /// resolved or minted it (R-0075-a actor attribution, maintainer-adjudicated
     /// — decision brief `brain/projects/mnemra/2026-07-12-r0075a-oplog-actor-attribution-decision.md`).
     ///
-    /// The machinery (`run_write`) cannot know the acting actor at op-log time
+    /// The machinery cannot know the acting actor at op-log time
     /// — the body often mints it mid-write (e.g. registration) — so this is an
     /// additive seam: the body calls it once the actor is known, and
-    /// `run_write` reads it back after the body returns to include it on the
-    /// [`log_outcome`] entry. DISTINCT from [`Self::stage_audit`]'s
+    /// [`PgCoordinationStore::run_in_txn`] reads it back after the body returns
+    /// so the caller can put it on the op-log entry. DISTINCT from [`Self::stage_audit`]'s
     /// `AuditRecord.actor_id`: that is the R-0075-b/-c privileged-subset
     /// outbox; this is the R-0075-a op-log surface, required on every
     /// operation (successes AND refusals).
@@ -864,12 +909,103 @@ impl CoordinationTxn {
         self.workspace_id
     }
 
+    /// Serialize `session_id`'s coordination transactions until this one ends.
+    ///
+    /// One session holds at most one live attachment (R-0064-e), and the
+    /// attach body checks that with a plain read. The lock makes the check,
+    /// and the renewal below, see everything an earlier transaction of the
+    /// same session committed.
+    ///
+    /// Lock order: taken first, while the transaction holds nothing else, so
+    /// waiting on it cannot close a deadlock cycle.
+    ///
+    /// `lock_timeout` bounds this wait and every later lock wait of the
+    /// transaction (row locks, a conflicting uncommitted insert). Dropping the
+    /// client future does not stop a blocked statement: the connection stays
+    /// out of the pool until the server ends the wait, which holds for row
+    /// waits too. It limits each wait separately, so a later one now fails at
+    /// this shorter bound, and one that starts late can outlive the end-to-end
+    /// bound by up to `lock_timeout`.
+    ///
+    /// The store clock `now()` is still the transaction start, which a waiter
+    /// reaches BEFORE the wait: see the second guard on
+    /// [`Self::renew_session_attachment`].
+    async fn lock_session(
+        tx: &mut CoordinationTxn,
+        session_id: Uuid,
+        lock_timeout: Duration,
+    ) -> Result<(), sqlx::Error> {
+        // `0` would disable the bound; the upper end is the setting's range.
+        let millis = lock_timeout.as_millis().clamp(1, i32::MAX as u128);
+        // Transaction-local (`SET LOCAL`), so nothing leaks to the pool.
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(format!("{millis}ms"))
+            .execute(tx.conn())
+            .await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(
+                 hashtextextended('mnemra.coordination.session:' || $1::text || ':' || $2::text, 0))",
+        )
+        .bind(tx.workspace_id())
+        .bind(session_id)
+        .execute(tx.conn())
+        .await?;
+        Ok(())
+    }
+
+    /// Renew `session_id`'s live attachment to at least `ttl` past the store
+    /// clock (R-0064-d). Only a non-terminal, unexpired row held by this
+    /// session matches, so an expired attachment is never revived and a
+    /// successor's is never touched; `GREATEST` never shortens an expiry.
+    ///
+    /// A row is also skipped while the session holds another live attachment.
+    /// A transaction that waited in [`Self::lock_session`] judges `expires_at`
+    /// by a clock from before the wait, so an attachment that lapsed and was
+    /// replaced during the wait still looks live to it; the replacement's
+    /// presence is what stops the lapsed one being renewed.
+    ///
+    /// Matching no row is not an error: the caller holds no live attachment to
+    /// renew (a successor superseded it after this operation's attach gate).
+    ///
+    /// Row lock order: this is the last row lock a coordination transaction takes,
+    /// after any resource-lease or message row. Keep it last — no transaction
+    /// waits on such a row while holding an attachment row.
+    async fn renew_session_attachment(
+        tx: &mut CoordinationTxn,
+        session_id: Uuid,
+        ttl: Duration,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE leases AS l
+                SET expires_at = GREATEST(l.expires_at, now() + $3::bigint * interval '1 second')
+              WHERE l.workspace_id = $1
+                AND l.session_id = $2
+                AND l.resource LIKE 'actor:%'
+                AND l.terminal_state IS NULL
+                AND l.expires_at > now()
+                AND NOT EXISTS (
+                    SELECT 1 FROM leases o
+                     WHERE o.workspace_id = l.workspace_id
+                       AND o.session_id = l.session_id
+                       AND o.id <> l.id
+                       AND o.resource LIKE 'actor:%'
+                       AND o.terminal_state IS NULL
+                       AND o.expires_at > now())",
+        )
+        .bind(tx.workspace_id())
+        .bind(session_id)
+        .bind(ttl.as_secs() as i64)
+        .execute(tx.conn())
+        .await?;
+        Ok(())
+    }
+
     /// Flush every staged audit row into the `coordination_audit` outbox
     /// table on THIS txn's own connection (R-0075-c outbox composition — the
     /// same txn as the state transition, so a flush failure and a state-write
     /// failure share one rollback). Drains `staged_audit`; returns the
-    /// flushed count. Called by [`PgCoordinationStore::run_write`]
-    /// immediately before the one COMMIT — an `Err` here means `run_write`
+    /// flushed count. Called by [`PgCoordinationStore::run_in_txn`]
+    /// immediately before the one COMMIT — an `Err` here means it
     /// does NOT commit (the txn is dropped instead, rolling back the state
     /// transition along with the failed audit).
     async fn flush_staged_audit(&mut self) -> Result<usize, sqlx::Error> {
