@@ -31,13 +31,23 @@ chrono = { version = "0.4.45", features = ["serde"] }
 # Promoted from dev-dep (green phase); runtime verify path needs it at load time.
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
 libc = "0.2.186"
-postgresql_embedded = { version = "0.22.0", features = ["tokio"] }
-postgresql_extensions = { version = "0.22.0", features = ["tokio", "portal-corp"] }
+# #4161 T2a: postgresql_embedded's default features include `tls-native-tls`,
+# which also turns on `sqlx/tls-native-tls`. sqlx prefers native-tls over rustls
+# when both are on, and native-tls adds `sslrootcert` to the operating system's
+# roots. So the defaults are off here; the download's TLS is asked for on
+# postgresql_extensions, which does not reach sqlx. Two checks fail if
+# native-tls returns to the driver: deny.toml's [[bans.features]] for the whole
+# workspace, and tests/driver_tls.rs for this crate's graph.
+postgresql_embedded = { version = "0.22.0", default-features = false, features = ["theseus", "tokio"] }
+postgresql_extensions = { version = "0.22.0", features = ["tokio", "portal-corp", "tls-native-tls"] }
 rand = "0.10.1"
 sha2 = "0.11.0"
 # A-19: sqlx over tokio-postgres — Task 7 migrations use `sqlx migrate run`;
 # macro-heavy compile cost (~44s test profile) accepted for that tooling value.
-sqlx = { version = "0.9.0", features = ["postgres", "runtime-tokio", "uuid", "chrono"] }
+# #4161 T2a: the TLS feature is the aws-lc-rs one and no other, so one provider is
+# compiled. The feature also asks for `webpki-roots`; the workspace manifest
+# replaces that with an empty crate, so no public CA is trusted.
+sqlx = { version = "0.9.0", features = ["postgres", "runtime-tokio", "uuid", "chrono", "tls-rustls-aws-lc-rs"] }
 # Task 17: TOML parsing for manifest field extraction in signing verification.
 # Used only for field reads (name/version/core/sig_bytes); canonical signed bytes
 # are extracted by byte-string stripping, NOT by re-serializing (canonicalization
@@ -100,6 +110,14 @@ syn = { version = "2.0.117", features = ["full", "extra-traits"] }
 # already locked by the existing syn/quote graph (Cargo.lock).
 proc-macro2 = "1.0.106"
 tempfile = "3.27.0"
+# #4161 T2a, tests/driver_tls.rs. rustls is the server side of the handshake
+# proofs, at the version sqlx's client uses. rcgen generates the CA and server
+# certificates at run time, so no key is committed; it signs with aws-lc-rs, so
+# no second provider enters the build. webpki-roots is named only to assert that
+# the crate the driver gets has no roots (see [patch.crates-io]).
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+webpki-roots = "1"
 tokio = { version = "1.52.3", features = ["rt", "macros", "rt-multi-thread", "time"] }
 trybuild = "1.0.116"
 wit-parser = "0.247"

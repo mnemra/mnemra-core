@@ -33,7 +33,7 @@ allow = [
     "0BSD",
 
     # Other permissive
-    "ISC",  # Green; forward-looking — not in the resolved tree yet (#1881)
+    "ISC",  # Green (#1881); rustls-webpki and aws-lc use it
     "CC0-1.0",
     "Unlicense",
     "Zlib",
@@ -43,6 +43,10 @@ allow = [
 
     # PostgreSQL license (postgresql_embedded/archive/extensions — appears in AND expressions)
     "PostgreSQL",
+
+    # CDLA-Permissive-2.0 is absent on purpose. It is the licence of the published
+    # `webpki-roots`, so refusing it turns the gate red if the empty local crate
+    # stops replacing it (#4161 T2a). Allowing it removes that backstop.
 ]
 
 # Task #3566 — advisory scan, wired into the `verify-advisories` gate (justfile).
@@ -69,15 +73,15 @@ allow = [
 # reason.
 #
 # ⛔ Scope limit: cargo-deny checks only the FEATURE-RESOLVED dependency
-# graph, not every Cargo.lock entry. `rustls` and `spin` are both
-# locked-but-never-compiled in this workspace and this gate never reports on
-# either, at any version — a crate that starts being compiled is picked up
-# automatically with no config change needed here; the residual is no signal
-# while it stays uncompiled — nothing re-checks either on a schedule. Their
-# advisories (RUSTSEC-2026-0285, -0346, -0348 and -0349 for rustls, all
-# patched at >=0.23.46; the yank for spin) were verified clear at 0.23.46 /
-# 0.9.9 by direct reads in this change (the advisory-db files and the
-# crates.io index cache), not by `cargo deny`.
+# graph, not every Cargo.lock entry. Some entries are locked but never compiled,
+# for example `spin`, `ring` and the `x509-parser` tree that `rcgen` names as an
+# optional dependency; that is not a complete list. This gate never reports on
+# such a crate, at any version. One that starts being compiled is picked up with
+# no config change here; the residual is no signal while it stays uncompiled,
+# and nothing re-checks it on a schedule. The yank of `spin` was verified clear
+# at 0.9.9 by a direct read of the crates.io index cache, not by `cargo deny`.
+# (`rustls` was in this position until #4161 T2a; it is compiled now and this
+# gate checks it.)
 [advisories]
 yanked = "deny"
 unsound = "all"
@@ -120,3 +124,17 @@ deny = [
     { crate = "wasmtime-wasi-io" },
     { crate = "wasmtime-wasi-http" },
 ]
+
+# #4161 T2a: the database driver trusts the CA `sslrootcert` names and no other.
+# The first two features here add the operating system's roots. `_tls-native-tls` also
+# takes precedence over rustls, so turning it on anywhere in the workspace
+# replaces the driver's TLS; `rustls-native-certs` is what
+# `sqlx/tls-rustls-ring-native-roots` turns on. A feature name `sqlx-core` no
+# longer has only warns here, so re-check every name at each `sqlx` bump.
+#
+# `_tls-rustls-ring-webpki` is banned for the provider, not the roots:
+# `sqlx/tls-rustls`, `tls-rustls-ring` and `tls-rustls-ring-webpki` all turn it
+# on, and sqlx then picks ring although aws-lc-rs is on.
+[[bans.features]]
+crate = "sqlx-core"
+deny = ["_tls-native-tls", "rustls-native-certs", "_tls-rustls-ring-webpki"]

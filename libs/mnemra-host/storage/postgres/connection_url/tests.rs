@@ -696,6 +696,40 @@ fn module_never_hands_url_text_to_the_driver() {
         .map(|w| w[3].as_str())
         .collect();
     assert_eq!(constructors, ["new_without_pgpass"]);
+    // A child module sits outside this scan, so each one is listed: `open` is
+    // scanned below, `tests` is this file.
+    let modules: Vec<&str> = tokens
+        .windows(2)
+        .filter(|w| w[0] == "mod")
+        .map(|w| w[1].as_str())
+        .collect();
+    assert_eq!(modules, ["open", "tests"]);
+
+    // `open.rs` opens the connection, so it names the driver's connection
+    // type. It takes a parsed target, and its one constructor takes options.
+    let source: TokenStream = include_str!("open.rs").parse().expect("the file tokenizes");
+    let mut tokens = Vec::new();
+    flatten(source, &mut tokens);
+    for banned in [
+        "from_str",
+        "from_url",
+        "FromStr",
+        "parse",
+        "connect_lazy",
+        "PgConnectOptions",
+        "PgPool",
+        "PgPoolOptions",
+    ] {
+        assert!(!tokens.iter().any(|t| t == banned), "{banned}");
+    }
+    // The one `connect` is the name of the function defined here.
+    assert_eq!(tokens.iter().filter(|t| *t == "connect").count(), 1);
+    let constructors: Vec<&str> = tokens
+        .windows(4)
+        .filter(|w| w[0] == "PgConnection" && w[1] == ":" && w[2] == ":")
+        .map(|w| w[3].as_str())
+        .collect();
+    assert_eq!(constructors, ["connect_with"]);
 }
 
 // --- the no-echo property (R-0119-a, "without logging the offending value") ---
