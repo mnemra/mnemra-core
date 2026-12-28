@@ -1,4 +1,5 @@
-//! Integration tests for `mnemra init` schema bootstrap (Task 7).
+//! Integration tests for `mnemra init` schema bootstrap (Task 7), driven through
+//! the embedded engine's `init_schema`.
 //!
 //! Tests run against the real embedded Postgres engine — no mocks (R-0018-b).
 //!
@@ -31,7 +32,7 @@
 
 use mnemra_host::schema::init::{
     DEFAULT_WORKSPACE_ID, HealthStatus, InitError, ROLE_BACKUP, ROLE_HEALTH, ROLE_HOST_FNS,
-    ROLE_MIGRATION, health_snapshot, init,
+    ROLE_MIGRATION, health_snapshot,
 };
 use mnemra_host::storage::postgres::engine::EmbeddedEngine;
 use tokio::sync::Mutex;
@@ -55,7 +56,8 @@ async fn start_engine() -> EmbeddedEngine {
 async fn init_round_trip_health_ok() {
     let engine = start_engine().await;
 
-    init(&engine, "vector")
+    engine
+        .init_schema("vector")
         .await
         .expect("init should succeed against a fresh engine");
 
@@ -82,13 +84,15 @@ async fn init_round_trip_health_ok() {
 async fn init_idempotent() {
     let engine = start_engine().await;
 
-    init(&engine, "vector")
+    engine
+        .init_schema("vector")
         .await
         .expect("first init should succeed");
 
     // Second run must also succeed (migrations skip applied versions, workspace
     // upsert uses ON CONFLICT DO NOTHING, roles use IF NOT EXISTS).
-    init(&engine, "vector")
+    engine
+        .init_schema("vector")
         .await
         .expect("second init (idempotency) should succeed");
 }
@@ -101,7 +105,7 @@ async fn init_idempotent() {
 async fn init_extension_unavailable_returns_structured_error() {
     let engine = start_engine().await;
 
-    let result = init(&engine, "nonexistent_extension_xyz").await;
+    let result = engine.init_schema("nonexistent_extension_xyz").await;
 
     match result {
         Err(InitError::ExtensionUnavailable(e)) => {
@@ -138,7 +142,10 @@ async fn init_extension_unavailable_returns_structured_error() {
 async fn init_no_timescaledb_no_hypertable() {
     let engine = start_engine().await;
 
-    init(&engine, "vector").await.expect("init should succeed");
+    engine
+        .init_schema("vector")
+        .await
+        .expect("init should succeed");
 
     // \dx equivalent: timescaledb must NOT be listed.
     let ts_count: (i64,) =
@@ -174,7 +181,10 @@ async fn init_no_timescaledb_no_hypertable() {
 async fn init_creates_content_and_state_config_tables() {
     let engine = start_engine().await;
 
-    init(&engine, "vector").await.expect("init should succeed");
+    engine
+        .init_schema("vector")
+        .await
+        .expect("init should succeed");
 
     // Both tables must exist as regular (non-partitioned) Postgres tables.
     for table in &["content", "state_config"] {
@@ -212,7 +222,10 @@ async fn init_creates_content_and_state_config_tables() {
 async fn init_content_tables_are_regular_relkind() {
     let engine = start_engine().await;
 
-    init(&engine, "vector").await.expect("init should succeed");
+    engine
+        .init_schema("vector")
+        .await
+        .expect("init should succeed");
 
     for table in &["content", "state_config"] {
         let relkind: (String,) = sqlx::query_as(
@@ -256,7 +269,10 @@ async fn init_content_tables_are_regular_relkind() {
 async fn init_no_vector_or_tsvector_columns_at_v0() {
     let engine = start_engine().await;
 
-    init(&engine, "vector").await.expect("init should succeed");
+    engine
+        .init_schema("vector")
+        .await
+        .expect("init should succeed");
 
     // The tables that exist at V0 and would carry search/embedding columns if any.
     let tables = ["content", "state_config", "echo_fixture"];
@@ -313,7 +329,10 @@ async fn init_no_vector_or_tsvector_columns_at_v0() {
 async fn init_creates_default_workspace() {
     let engine = start_engine().await;
 
-    init(&engine, "vector").await.expect("init should succeed");
+    engine
+        .init_schema("vector")
+        .await
+        .expect("init should succeed");
 
     // Look up by name "default" — must exist.
     let row: Option<(String,)> =
@@ -349,7 +368,10 @@ async fn init_creates_default_workspace() {
 async fn init_creates_four_least_privilege_roles() {
     let engine = start_engine().await;
 
-    init(&engine, "vector").await.expect("init should succeed");
+    engine
+        .init_schema("vector")
+        .await
+        .expect("init should succeed");
 
     for role in &[ROLE_HOST_FNS, ROLE_MIGRATION, ROLE_BACKUP, ROLE_HEALTH] {
         let row: Option<(String,)> =
@@ -402,7 +424,10 @@ async fn init_creates_four_least_privilege_roles() {
 async fn init_enables_pgvector_extension() {
     let engine = start_engine().await;
 
-    init(&engine, "vector").await.expect("init should succeed");
+    engine
+        .init_schema("vector")
+        .await
+        .expect("init should succeed");
 
     let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM pg_extension WHERE extname = 'vector'")
         .fetch_one(engine.pool.as_ref())

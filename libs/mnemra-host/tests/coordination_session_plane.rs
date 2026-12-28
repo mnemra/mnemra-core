@@ -61,7 +61,7 @@ use mnemra_host::coordination::write_path::{PgCoordinationStore, Unavailable, Wr
 use mnemra_host::coordination::{CoordinationConfig, CoordinationOp};
 use mnemra_host::mcp::server::MnemraMcpServer;
 use mnemra_host::plugin::pool::PluginPool;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 
 use rmcp::model::{CallToolRequestParams, CallToolResult, RequestMetaObject};
 use rmcp::service::{RoleClient, RunningService, serve_client, serve_server};
@@ -253,7 +253,7 @@ async fn registration_or_attachment_audit_ws(pool: &sqlx::PgPool, actor_id: Uuid
 /// after both polls — the "exactly one" assertion fails guarantee-absent.
 #[tokio::test]
 async fn sequential_same_role_instance_resolves_one_actor() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -305,7 +305,7 @@ async fn sequential_same_role_instance_resolves_one_actor() {
 /// the guarantee-absent anchor.
 #[tokio::test]
 async fn invalid_role_instance_is_refused_and_mints_no_actor() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -367,7 +367,7 @@ async fn invalid_role_instance_is_refused_and_mints_no_actor() {
 /// and the AC would evaporate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_same_role_instance_yields_exactly_one_live_attachment() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -462,7 +462,7 @@ async fn concurrent_same_role_instance_yields_exactly_one_live_attachment() {
 /// placeholder) is the guarantee-absent anchor.
 #[tokio::test]
 async fn attaching_to_a_human_actor_is_refused_wrong_actor_type() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -523,7 +523,7 @@ async fn attaching_to_a_human_actor_is_refused_wrong_actor_type() {
 /// guarantee-absent.
 #[tokio::test]
 async fn successful_bind_emits_a_registration_or_attachment_audit_row() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -583,7 +583,7 @@ async fn successful_bind_emits_a_registration_or_attachment_audit_row() {
 /// write path yet (placeholder), so it is not runtime-testable red here.
 #[tokio::test]
 async fn message_tool_schema_carries_no_acting_actor_parameter() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -826,7 +826,7 @@ async fn audit_count(pool: &sqlx::PgPool, actor_id: Uuid, event_type: &str) -> i
 /// refused and (2) a `taken_over` prior row exists.
 #[tokio::test]
 async fn succession_over_stale_attachment_takes_over_and_supersedes_prior() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -942,7 +942,7 @@ async fn succession_over_stale_attachment_takes_over_and_supersedes_prior() {
 /// untouched (no `taken_over`), so it guards green against premature takeover.
 #[tokio::test]
 async fn bind_before_expiry_is_refused_and_prior_lease_untouched() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1009,7 +1009,7 @@ async fn bind_before_expiry_is_refused_and_prior_lease_untouched() {
 /// guarantee-absent.
 #[tokio::test]
 async fn successful_succession_emits_audit_with_prior_successor_and_expiry_evidence() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1111,7 +1111,7 @@ async fn successful_succession_emits_audit_with_prior_successor_and_expiry_evide
 /// the same-session succession path is unimplemented.
 #[tokio::test]
 async fn same_session_idle_gap_rebind_rides_audited_succession_path() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1222,7 +1222,7 @@ async fn same_session_idle_gap_rebind_rides_audited_succession_path() {
 /// is never extended.
 #[tokio::test]
 async fn ttl_renew_on_activity_keeps_attachment_live_across_original_expiry() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1324,7 +1324,7 @@ async fn ttl_renew_on_activity_keeps_attachment_live_across_original_expiry() {
 /// test layers on the succession that green must make happen.)
 #[tokio::test]
 async fn succession_over_existing_actor_emits_no_new_registration_audit() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1535,7 +1535,7 @@ fn live_lease_resources(result: &CallToolResult) -> Option<Vec<String>> {
 /// lease both exist in `leases`).
 #[tokio::test]
 async fn poll_response_returns_messages_and_live_leases_excluding_actor_family() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1616,7 +1616,7 @@ async fn poll_response_returns_messages_and_live_leases_excluding_actor_family()
 /// structured reason-code, not a no-mint side-effect which would pass vacuously).
 #[tokio::test]
 async fn same_session_poll_with_different_role_instance_is_refused_attachment_mismatch() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1684,7 +1684,7 @@ async fn same_session_poll_with_different_role_instance_is_refused_attachment_mi
 /// a real security assertion the instant green builds the body.
 #[tokio::test]
 async fn poll_is_workspace_scoped_and_excludes_other_tenants_leases() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1804,7 +1804,7 @@ fn role_from(prefix: &str) -> String {
 /// needed here.
 #[tokio::test]
 async fn message_tool_advertises_poll_send_ack_disposition_after_task7_slice_b() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1866,7 +1866,7 @@ async fn message_tool_advertises_poll_send_ack_disposition_after_task7_slice_b()
 /// body, guarding against a helpfully-added TTL knob.
 #[tokio::test]
 async fn message_schema_carries_no_per_request_attachment_ttl_override() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1947,7 +1947,7 @@ struct Renewal {
 
 impl Renewal {
     async fn start() -> Self {
-        let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+        let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
         let db = engine
             .provision_test_database()
             .await
@@ -2534,7 +2534,7 @@ async fn advisory_waiters(pool: &sqlx::PgPool, expected: i64) -> i64 {
 /// overlap however they are scheduled. The key derivation mirrors the store's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_polls_on_one_token_leave_one_live_attachment() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await

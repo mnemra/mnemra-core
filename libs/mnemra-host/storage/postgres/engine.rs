@@ -132,6 +132,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::schema::init::InitError;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use postgresql_extensions::install as install_extension;
 use sqlx::Connection;
@@ -860,7 +861,7 @@ impl EmbeddedEngine {
 
     /// Enable a named Postgres extension via the superuser path.
     ///
-    /// Parameterized so Task 7's `init()` can inject a bogus extension name
+    /// Parameterized so `init_schema` can inject a bogus extension name
     /// for the pgvector-unavailable negative test path (fidelity note: this
     /// exercises the structured-error refusal code, not a genuinely-missing
     /// bundled extension). Production callers use `ensure_pgvector()`.
@@ -877,10 +878,37 @@ impl EmbeddedEngine {
         Ok(())
     }
 
+    /// Initialize the application database: enable `extension_name`
+    /// (production passes `"vector"`), run [`crate::schema::init::init`] on
+    /// the app-role pool, then create the four least-privilege roles.
+    ///
+    /// The order matters: a failed extension halts before any schema is
+    /// created (R-0013-a), and the roles come last so that their
+    /// `GRANT ... ON ALL TABLES` covers the tables `init` created.
+    ///
+    /// `extension_name` is parameterized so the pgvector-unavailable negative
+    /// path is testable with a bogus name. That exercises the structured-error
+    /// refusal, not a genuinely missing pgvector (the bundled engine always has
+    /// the extension).
+    ///
+    /// # Errors
+    ///
+    /// [`InitError::ExtensionUnavailable`] if the extension cannot be enabled,
+    /// otherwise whatever `init` or the role creation reports.
+    pub async fn init_schema(&self, extension_name: &str) -> Result<(), InitError> {
+        self.ensure_extension(extension_name)
+            .await
+            .map_err(InitError::ExtensionUnavailable)?;
+        crate::schema::init::init(self.pool.as_ref()).await?;
+        self.create_least_privilege_roles()
+            .await
+            .map_err(InitError::Db)
+    }
+
     /// Create the four least-privilege DB roles (R-0013-e, A-17).
     ///
-    /// This is a `pub(crate)` named method on the superuser seam. Task 7's
-    /// `init()` calls it; data-path callers cannot access the superuser pool
+    /// This is a `pub(crate)` named method on the superuser seam.
+    /// `init_schema` calls it; data-path callers cannot access the superuser pool
     /// directly (field is `pub(crate)` but not exposed on this method).
     pub(crate) async fn create_least_privilege_roles(
         &self,
@@ -890,9 +918,10 @@ impl EmbeddedEngine {
     }
 
     /// Provision one fresh, uniquely-named database on THIS running engine:
-    /// `CREATE DATABASE`, enable `vector`, run the same schema-init sequence
-    /// [`crate::schema::init::init`] runs for `APP_DB` (migrations, default
-    /// workspace, per-type fixture tables, least-privilege roles), grant the
+    /// `CREATE DATABASE`, enable `vector`, run the same bootstrap
+    /// [`Self::init_schema`] runs for `APP_DB` (the extension, then
+    /// [`crate::schema::init::init`]'s migrations, default workspace and
+    /// per-type fixture tables, then the least-privilege roles), grant the
     /// existing `mnemra_app` role the SAME privilege shape already granted on
     /// `APP_DB` (CONNECT + schema USAGE/CREATE — nothing wider, no new
     /// privilege class), and return an app-role pool bound to it.
@@ -985,12 +1014,11 @@ impl EmbeddedEngine {
             .await
             .map_err(|e| Box::new(e) as Box<dyn Error + Send + Sync>)?;
 
-        // 6. Schema init on the new database — reuse the SAME pool/db-name-
-        //    parameterized helpers schema::init::init() itself calls, NOT the
-        //    EmbeddedEngine-shaped init() wrapper (hardwired to
-        //    self.pool/self.superuser_pool/APP_DB). Zero edits to
-        //    schema/init.rs: all four are already pub/pub(crate) and
-        //    pool-parameterized.
+        // 6. Schema init on the new database — the SAME pool/db-name-
+        //    parameterized helpers schema::init::init() itself calls, NOT
+        //    init_schema() (hardwired to self.pool/self.superuser_pool/APP_DB).
+        //    init() itself is not called: it would wrap each failure in
+        //    InitError, changing the boxed error and message a caller sees.
         crate::schema::migrations::apply(&pool, crate::schema::init::V0_MIGRATIONS)
             .await
             .map_err(|e| Box::new(e) as Box<dyn Error + Send + Sync>)?;

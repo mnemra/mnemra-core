@@ -11,13 +11,13 @@
 //! benefit. If flags are needed at V0.1+ this module is the natural extension
 //! point; the consequence is a one-file change, not a structural refactor.
 
-use mnemra_host::schema::init::{HealthStatus, health_snapshot, init};
+use mnemra_host::schema::init::{HealthStatus, health_snapshot};
 use mnemra_host::storage::postgres::engine::EmbeddedEngine;
 use std::error::Error;
 
 /// Run `mnemra init`.
 ///
-/// Starts a fresh embedded engine, delegates to `mnemra_host::schema::init::init`,
+/// Starts a fresh embedded engine, delegates to its `init_schema`,
 /// asserts the health snapshot, and prints a success summary to stdout.
 pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     eprintln!("mnemra init: starting embedded Postgres engine...");
@@ -26,7 +26,7 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     eprintln!("mnemra init: bootstrapping schema...");
 
-    init(&engine, "vector").await?;
+    engine.init_schema("vector").await?;
 
     // Assert health returns ok — if init succeeded, this must be true.
     let snapshot = health_snapshot(engine.pool.as_ref())

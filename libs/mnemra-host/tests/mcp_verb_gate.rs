@@ -54,7 +54,7 @@
 //! Acquisition-migrated onto the shared-engine fixture (T3 sub-run,
 //! R-0030/R-0029): each test acquires the binary-wide shared engine via
 //! `shared_engine::shared_engine()` and provisions its own fresh, isolated
-//! database via `EmbeddedEngine::provision_test_database()` (which already
+//! database via `FixtureHandle::provision_test_database()` (which already
 //! runs the full schema-init sequence — no redundant `init()` call needed).
 //! No per-file boot-serialization mutex needed — the fixture's own
 //! get-or-init semantics guarantee exactly-once boot.
@@ -69,7 +69,7 @@ use serde_json::json;
 use slice1_harness::slice1_echo_harness;
 
 use mnemra_host::auth::token::{AdminToken, generate, hash};
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 use uuid::Uuid;
 
 /// Seed a read_observer-scoped token into `admin_tokens` and return the raw AdminToken.
@@ -155,7 +155,7 @@ fn extract_text_content(result: &rmcp::model::CallToolResult) -> Vec<&str> {
 async fn unexposed_verb_rejected_pre_dispatch() {
     // R-0010-d, R-0019-c: verb not in manifest verbs list → rejected pre-dispatch.
     // GIVEN: a slice-1 harness with a valid admin token
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -267,7 +267,7 @@ async fn unexposed_verb_rejected_pre_dispatch() {
 async fn exposed_but_undispatchable_verb_still_non_dispatchable() {
     // R-0010-d, R-0019-c: declared verb with no typed export → NON_DISPATCHABLE (-4003).
     // GIVEN: a slice-1 harness with a valid admin token
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -344,7 +344,7 @@ async fn exposed_but_undispatchable_verb_still_non_dispatchable() {
 async fn exposed_dispatchable_verb_still_succeeds() {
     // R-0010-d, R-0019-c: declared + dispatchable verb → Ok with ULID (UNCHANGED).
     // GIVEN: a slice-1 harness with a valid admin token
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -439,7 +439,7 @@ async fn exposed_dispatchable_verb_still_succeeds() {
 async fn readobserver_unexposed_read_verb_rejected() {
     // R-0010-d, R-0009-d: ReadObserver + evil.get (not in manifest) → -4005 from gate.
     // GIVEN: a slice-1 harness (real MnemraMcpServer with echo plugin loaded)
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await

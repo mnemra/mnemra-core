@@ -411,7 +411,7 @@ use mnemra_host::auth::token::{AdminToken, generate, hash};
 use mnemra_host::mcp::errors::PERMISSION_DENIED_CODE;
 use mnemra_host::mcp::server::MnemraMcpServer;
 use mnemra_host::plugin::pool::PluginPool;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 
 // ===========================================================================
 // Harness (mirrors `coordination_session_plane.rs` — duplicated per this
@@ -681,7 +681,7 @@ async fn live_lease_count(pool: &sqlx::PgPool, workspace_id: Uuid, resource: &st
 /// path creates one).
 #[tokio::test]
 async fn acquire_happy_path_per_resource_family() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -799,7 +799,7 @@ async fn acquire_happy_path_per_resource_family() {
 /// sessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn qa1_concurrent_acquire_yields_exactly_one_live_holder() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -921,7 +921,7 @@ async fn qa1_concurrent_acquire_yields_exactly_one_live_holder() {
 /// layered on top of the reason-code anchor, never the sole anchor).
 #[tokio::test]
 async fn acquire_without_attachment_is_refused_not_attached() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -969,7 +969,7 @@ async fn acquire_without_attachment_is_refused_not_attached() {
 /// generic `-4005`; `invalid_resource` is absent for either malformation.
 #[tokio::test]
 async fn acquire_invalid_resource_is_refused() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1027,7 +1027,7 @@ async fn acquire_invalid_resource_is_refused() {
 /// refusal happened").
 #[tokio::test]
 async fn acquire_reserved_family_is_refused_distinctly_from_invalid_resource() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1084,7 +1084,7 @@ async fn acquire_reserved_family_is_refused_distinctly_from_invalid_resource() {
 /// the generic `-4005`; `invalid_duration` is absent for every case.
 #[tokio::test]
 async fn acquire_invalid_duration_is_refused() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1152,7 +1152,7 @@ async fn acquire_invalid_duration_is_refused() {
 /// runs.
 #[tokio::test]
 async fn acquire_default_duration_applied_when_omitted() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1244,7 +1244,7 @@ async fn acquire_default_duration_applied_when_omitted() {
 /// construction/review-audit item, flagged for Warden's post-Task-5 review.
 #[tokio::test]
 async fn read_observer_denied_pre_dispatch_for_claim_acquire() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1352,7 +1352,7 @@ async fn read_observer_denied_pre_dispatch_for_claim_acquire() {
 #[traced_test]
 #[tokio::test]
 async fn successful_acquire_emits_op_log_entry() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1519,7 +1519,7 @@ fn obj_has_string_field(obj: &serde_json::Value, field: &str) -> bool {
 /// returns `None` and the first assertion fails guarantee-absent.
 #[tokio::test]
 async fn list_returns_live_non_actor_leases_workspace_visible() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1629,7 +1629,7 @@ async fn list_returns_live_non_actor_leases_workspace_visible() {
 /// returns `None` and the first assertion fails guarantee-absent.
 #[tokio::test]
 async fn list_excludes_actor_family_rows() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1704,7 +1704,7 @@ async fn list_excludes_actor_family_rows() {
 /// assertion fails guarantee-absent.
 #[tokio::test]
 async fn list_family_filter_returns_only_matching_family() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1762,7 +1762,7 @@ async fn list_family_filter_returns_only_matching_family() {
 /// assertion fails guarantee-absent.
 #[tokio::test]
 async fn list_resource_prefix_filter_returns_only_matching_prefix() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1833,7 +1833,7 @@ async fn list_resource_prefix_filter_returns_only_matching_prefix() {
 /// entirely absent.
 #[tokio::test]
 async fn list_family_actor_is_refused_reserved_family() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1882,7 +1882,7 @@ async fn list_family_actor_is_refused_reserved_family() {
 /// entirely absent.
 #[tokio::test]
 async fn list_without_attachment_is_refused_not_attached() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1940,7 +1940,7 @@ async fn list_without_attachment_is_refused_not_attached() {
 /// is parsed AND the per-action gate denies it.
 #[tokio::test]
 async fn read_observer_denied_pre_dispatch_for_claim_list() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2018,7 +2018,7 @@ async fn read_observer_denied_pre_dispatch_for_claim_list() {
 #[traced_test]
 #[tokio::test]
 async fn successful_list_emits_op_log_entry() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2088,7 +2088,7 @@ async fn successful_list_emits_op_log_entry() {
 #[traced_test]
 #[tokio::test]
 async fn refused_list_emits_op_log_entry_with_reason_code() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2213,7 +2213,7 @@ async fn force_expire_lease(pool: &sqlx::PgPool, lease_id: Uuid) {
 /// entirely absent.
 #[tokio::test]
 async fn renew_by_non_holder_on_live_lease_is_refused_not_holder() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2284,7 +2284,7 @@ async fn renew_by_non_holder_on_live_lease_is_refused_not_holder() {
 /// — B's call errors `INVALID_PARAMS`; `not_holder` is absent.
 #[tokio::test]
 async fn release_by_non_holder_on_live_lease_is_refused_not_holder() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2359,7 +2359,7 @@ async fn release_by_non_holder_on_live_lease_is_refused_not_holder() {
 /// runs.
 #[tokio::test]
 async fn holder_renew_moves_expiry_forward() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2457,7 +2457,7 @@ async fn holder_renew_moves_expiry_forward() {
 /// errors `INVALID_PARAMS`; `lease_not_found` is absent.
 #[tokio::test]
 async fn renew_on_expired_untaken_lease_is_refused_lease_not_found() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2518,7 +2518,7 @@ async fn renew_on_expired_untaken_lease_is_refused_lease_not_found() {
 /// call is even attempted.
 #[tokio::test]
 async fn release_then_release_again_is_refused_lease_not_found() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2607,7 +2607,7 @@ async fn release_then_release_again_is_refused_lease_not_found() {
 /// first assertion fails guarantee-absent before renew is even attempted.
 #[tokio::test]
 async fn renew_after_holders_own_release_is_refused_lease_not_found() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2683,7 +2683,7 @@ async fn renew_after_holders_own_release_is_refused_lease_not_found() {
 /// errors `INVALID_PARAMS`; `lease_not_found` is absent.
 #[tokio::test]
 async fn renew_with_fabricated_lease_id_is_refused_lease_not_found() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2728,7 +2728,7 @@ async fn renew_with_fabricated_lease_id_is_refused_lease_not_found() {
 /// errors `INVALID_PARAMS`; `lease_not_found` is absent.
 #[tokio::test]
 async fn release_with_fabricated_lease_id_is_refused_lease_not_found() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2782,7 +2782,7 @@ async fn release_with_fabricated_lease_id_is_refused_lease_not_found() {
 /// `reserved_family` is absent for either call.
 #[tokio::test]
 async fn renew_and_release_naming_an_attachment_lease_id_are_refused_reserved_family() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2863,7 +2863,7 @@ async fn renew_and_release_naming_an_attachment_lease_id_are_refused_reserved_fa
 /// precedent).
 #[tokio::test]
 async fn renew_and_release_without_attachment_are_refused_not_attached() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -3038,7 +3038,7 @@ async fn lease_takeover_audit_rows(
 /// RED — they become meaningful only once green lands).
 #[tokio::test]
 async fn qa2_takeover_recovers_expired_lease_and_emits_audit_row() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -3233,7 +3233,7 @@ async fn qa2_takeover_recovers_expired_lease_and_emits_audit_row() {
 /// errors `INVALID_PARAMS`; `not_expired` is absent.
 #[tokio::test]
 async fn takeover_on_live_lease_is_refused_not_expired() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -3307,7 +3307,7 @@ async fn takeover_on_live_lease_is_refused_not_expired() {
 /// errors `INVALID_PARAMS`; `lease_not_found` is absent.
 #[tokio::test]
 async fn takeover_on_resource_with_no_lease_is_refused_lease_not_found() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -3376,7 +3376,7 @@ async fn takeover_on_resource_with_no_lease_is_refused_lease_not_found() {
 /// somehow fails, that is itself a genuine finding about b1, not d.
 #[tokio::test]
 async fn acquire_on_expired_untaken_lease_is_refused_resource_held() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -3471,7 +3471,7 @@ async fn acquire_on_expired_untaken_lease_is_refused_resource_held() {
 /// non-vacuous DISTINCTNESS assertion once green lands).
 #[tokio::test]
 async fn takeover_reserved_family_is_refused_distinctly_from_invalid_resource() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -3551,7 +3551,7 @@ async fn takeover_reserved_family_is_refused_distinctly_from_invalid_resource() 
 /// unrelated (expired-but-never-taken-over) scenarios.
 #[tokio::test]
 async fn deposed_holder_renew_and_release_after_takeover_are_refused() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -3638,7 +3638,7 @@ async fn deposed_holder_renew_and_release_after_takeover_are_refused() {
 /// absent.
 #[tokio::test]
 async fn takeover_without_attachment_is_refused_not_attached() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -3688,7 +3688,7 @@ async fn takeover_without_attachment_is_refused_not_attached() {
 /// malformation.
 #[tokio::test]
 async fn takeover_invalid_resource_is_refused() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await

@@ -3,13 +3,18 @@
 //! Single get-or-init entry point every fixture-consuming member binary
 //! acquires its embedded Postgres engine through. The first caller boots;
 //! every later caller — including two callers racing concurrently
-//! in-process — observes the same `&'static EmbeddedEngine` with exactly one
+//! in-process — observes the same `&'static FixtureHandle` with exactly one
 //! boot (R-0026 AC3). Once-semantics live HERE, not in `--test-threads 1`
 //! (R-0026 Decision).
 //!
 //! Included by consumers via `#[path = "common/shared_engine.rs"] mod
 //! shared_engine;` (mirrors `tests/common/paging_harness.rs`'s inclusion
 //! pattern) — never edits `common/mod.rs` (byte-locked, R-0037/SO-3).
+//!
+//! Consumers see only [`FixtureHandle`], [`FixtureDatabase`] and
+//! [`ServingPool`], never the engine behind them, so the backend can change
+//! without touching the consumer files — except `postgres_engine`, through
+//! `embedded()`.
 //!
 //! # Teardown (R-0028)
 //!
@@ -24,13 +29,83 @@
 //! panics) — so teardown fires on both (Scenario S6).
 
 use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use sqlx::PgPool;
+use std::error::Error;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 
-static ENGINE: OnceCell<EmbeddedEngine> = OnceCell::const_new();
+static ENGINE: OnceCell<FixtureHandle> = OnceCell::const_new();
 static BOOT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// A pool connected as the runtime (serving) role, never the superuser.
+///
+/// Deliberately not `Clone`: `pool.clone()` then resolves through `Deref` to
+/// `PgPool::clone` and yields the `PgPool` that host constructors take.
+/// A `&PgPool` parameter takes `&pool` as it is. A generic `sqlx::Executor`
+/// bound does not deref-coerce, so queries name the pool as `&*pool`.
+pub struct ServingPool(PgPool);
+
+impl Deref for ServingPool {
+    type Target = PgPool;
+
+    fn deref(&self) -> &PgPool {
+        &self.0
+    }
+}
+
+/// One test's own database and the pool bound to it.
+pub struct FixtureDatabase {
+    #[allow(dead_code)] // unread in a binary that provisions no database
+    pub pool: ServingPool,
+}
+
+/// The binary-wide handle to the test backend.
+pub struct FixtureHandle {
+    engine: EmbeddedEngine,
+}
+
+impl FixtureHandle {
+    /// A fresh, schema-initialized database for one test (R-0027).
+    ///
+    /// # Errors
+    ///
+    /// Any Postgres or connection error from provisioning.
+    #[allow(dead_code)] // not every including binary provisions
+    pub async fn provision_test_database(
+        &self,
+    ) -> Result<FixtureDatabase, Box<dyn Error + Send + Sync>> {
+        let db = self.engine.provision_test_database().await?;
+        Ok(FixtureDatabase {
+            pool: ServingPool(db.pool),
+        })
+    }
+
+    /// The serving pool of the application database, on which schema init has
+    /// never run.
+    ///
+    /// # Errors
+    ///
+    /// None today. It is fallible and `async` so that a backend that has to
+    /// provision this database can do so without changing callers.
+    #[allow(dead_code)] // only the schema-init-ordering test needs it
+    pub async fn unprovisioned_pool(
+        &self,
+    ) -> Result<FixtureDatabase, Box<dyn Error + Send + Sync>> {
+        Ok(FixtureDatabase {
+            pool: ServingPool(self.engine.pool.as_ref().clone()),
+        })
+    }
+
+    /// The embedded engine itself, for the tests whose subject it is. Every
+    /// other consumer stays on the methods above.
+    #[allow(dead_code)] // only `postgres_engine` needs it
+    pub fn embedded(&self) -> &EmbeddedEngine {
+        &self.engine
+    }
+}
 
 /// Get-or-init this binary's single shared embedded engine.
 ///
@@ -44,7 +119,7 @@ static BOOT_COUNT: AtomicUsize = AtomicUsize::new(0);
 ///
 /// Panics if the engine fails to start — there is no meaningful fallback for
 /// a test binary whose engine never came up.
-pub async fn shared_engine() -> &'static EmbeddedEngine {
+pub async fn shared_engine() -> &'static FixtureHandle {
     let engine = acquire_engine().await;
     // Armed only AFTER boot returns: the `atexit` teardown is registered
     // inside boot, so a watchdog that could fire mid-boot would `exit(101)`
@@ -67,7 +142,7 @@ macro_rules! emit {
     }};
 }
 
-async fn acquire_engine() -> &'static EmbeddedEngine {
+async fn acquire_engine() -> &'static FixtureHandle {
     ENGINE
         .get_or_try_init(|| async {
             let engine = EmbeddedEngine::start().await?;
@@ -98,7 +173,7 @@ async fn acquire_engine() -> &'static EmbeddedEngine {
                 rc, 0,
                 "libc::atexit failed to register the shared-engine teardown"
             );
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(engine)
+            Ok::<_, Box<dyn Error + Send + Sync>>(FixtureHandle { engine })
         })
         .await
         .expect("shared embedded engine failed to start")
@@ -266,7 +341,7 @@ pub fn boot_count() -> usize {
 extern "C" fn teardown_shared_engine() {
     // Never booted (e.g. every test in this binary was filtered out before
     // the first `shared_engine()` call) — nothing to tear down.
-    let Some(engine) = ENGINE.get() else {
+    let Some(engine) = ENGINE.get().map(|fixture| &fixture.engine) else {
         return;
     };
 

@@ -98,7 +98,7 @@ impl BuiltinsReady {
 #[derive(Debug)]
 pub enum BuiltinInitError {
     /// The schema init (migrations + default workspace) has not been run.
-    /// Call `schema::init::init(engine, "vector")` before `init_all()`.
+    /// Run the full bootstrap, `EmbeddedEngine::init_schema`, before `init_all()`.
     SchemaNotInitialized,
     /// A database error occurred during builtin initialization.
     Db(Box<dyn std::error::Error + Send + Sync>),
@@ -109,7 +109,7 @@ impl fmt::Display for BuiltinInitError {
         match self {
             BuiltinInitError::SchemaNotInitialized => write!(
                 f,
-                "builtin init: schema not initialized — call schema::init::init() first"
+                "builtin init: schema not initialized — call EmbeddedEngine::init_schema() first"
             ),
             BuiltinInitError::Db(e) => write!(f, "builtin init db error: {e}"),
         }
@@ -166,8 +166,8 @@ impl std::error::Error for PluginLoadError {}
 ///
 /// # Prerequisites
 ///
-/// Schema must already be initialized (call `schema::init::init(engine, "vector")`
-/// before calling this). The function verifies the `default` workspace exists;
+/// Schema must already be initialized (the full bootstrap is
+/// `EmbeddedEngine::init_schema`; call it before calling this). The function verifies the `default` workspace exists;
 /// if it does not, `BuiltinInitError::SchemaNotInitialized` is returned.
 ///
 /// # Ordering

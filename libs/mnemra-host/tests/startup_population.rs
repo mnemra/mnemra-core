@@ -71,7 +71,7 @@
 //! Acquisition-migrated onto the shared-engine fixture (T3 sub-run,
 //! R-0030/R-0029): the one test that needs Postgres acquires the binary-wide
 //! shared engine via `shared_engine::shared_engine()` and provisions its own
-//! fresh, isolated database via `EmbeddedEngine::provision_test_database()`
+//! fresh, isolated database via `FixtureHandle::provision_test_database()`
 //! (which already runs the full schema-init sequence — no redundant `init()`
 //! call needed). No per-file boot-serialization mutex needed — the fixture's
 //! own get-or-init semantics guarantee exactly-once boot.
@@ -86,7 +86,7 @@ use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use mnemra_host::auth::token::{generate, hash};
 use mnemra_host::mcp::server::MnemraMcpServer;
 use mnemra_host::startup::populate_verified_pool;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 // StartupError is referenced via explicit type annotation to ensure it appears
 // as an unresolved symbol in the RED compile output alongside populate_verified_pool.
 use mnemra_host::startup::StartupError;
@@ -273,7 +273,7 @@ fn is_valid_ulid(s: &str) -> bool {
 /// Acquisition-migrated onto the shared-engine fixture (T3 sub-run,
 /// R-0030/R-0029): acquires the binary-wide shared engine via
 /// `shared_engine::shared_engine()` and provisions its own fresh, isolated
-/// database via `EmbeddedEngine::provision_test_database()` (which already
+/// database via `FixtureHandle::provision_test_database()` (which already
 /// runs the full schema-init sequence).
 #[tokio::test]
 async fn verified_manifest_populates_pool_and_call_tool_dispatches() {
@@ -317,7 +317,7 @@ async fn verified_manifest_populates_pool_and_call_tool_dispatches() {
     let plugin_pool = Arc::new(result.unwrap());
 
     // Build the embedded Postgres + schema to back the MCP server auth path
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -447,7 +447,7 @@ async fn verified_manifest_populates_pool_and_call_tool_dispatches() {
 ///
 /// # No Postgres needed
 ///
-/// This test does not start EmbeddedEngine — the Err gate fires inside
+/// This test does not acquire the fixture — the Err gate fires inside
 /// `populate_verified_pool` before any pool construction, so no PgPool or
 /// MCP server is needed.
 #[test]

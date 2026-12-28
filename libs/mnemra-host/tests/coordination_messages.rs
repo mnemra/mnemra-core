@@ -341,7 +341,7 @@ use mnemra_host::coordination::message_types::{HANDOFF_TYPE_NAME, HANDOFF_V1};
 use mnemra_host::mcp::errors::PERMISSION_DENIED_CODE;
 use mnemra_host::mcp::server::MnemraMcpServer;
 use mnemra_host::plugin::pool::PluginPool;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 
 // ===========================================================================
 // Harness (duplicated per this codebase's established per-file harness
@@ -945,7 +945,7 @@ async fn disposition_audit_row_for_message(
 /// creates one).
 #[tokio::test]
 async fn conformant_send_lands_a_message_row_with_expected_fields() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1078,7 +1078,7 @@ async fn conformant_send_lands_a_message_row_with_expected_fields() {
 /// no-row check is layered on the reason-code anchor, never the sole anchor).
 #[tokio::test]
 async fn send_with_undeclared_extra_field_is_refused_schema_violation_and_lands_no_row() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1134,7 +1134,7 @@ async fn send_with_undeclared_extra_field_is_refused_schema_violation_and_lands_
 /// with `INVALID_PARAMS`; `unknown_type` is absent for either case.
 #[tokio::test]
 async fn send_naming_unknown_type_or_version_is_refused_unknown_type_and_lands_no_row() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1216,7 +1216,7 @@ async fn send_naming_unknown_type_or_version_is_refused_unknown_type_and_lands_n
 #[cfg(feature = "test-hooks")]
 #[tokio::test]
 async fn send_refused_for_any_reason_mints_no_addressee_and_emits_no_registration_audit() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1403,7 +1403,7 @@ async fn send_refused_for_any_reason_mints_no_addressee_and_emits_no_registratio
 #[cfg(feature = "test-hooks")]
 #[tokio::test]
 async fn registration_audit_fires_iff_addressee_is_newly_minted_by_send() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1504,7 +1504,7 @@ async fn registration_audit_fires_iff_addressee_is_newly_minted_by_send() {
 /// entirely absent.
 #[tokio::test]
 async fn send_from_unattached_session_is_refused_not_attached() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1572,7 +1572,7 @@ async fn send_from_unattached_session_is_refused_not_attached() {
 /// fails on the code-value comparison.
 #[tokio::test]
 async fn send_from_read_observer_token_is_refused_pre_dispatch() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1655,7 +1655,7 @@ async fn send_from_read_observer_token_is_refused_pre_dispatch() {
 #[traced_test]
 #[tokio::test]
 async fn schema_violation_log_entry_carries_discrete_structured_fields_not_display_string() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1762,7 +1762,7 @@ async fn schema_violation_log_entry_carries_discrete_structured_fields_not_displ
 /// use — `poll` itself succeeds).
 #[tokio::test]
 async fn addressees_first_poll_delivers_the_message_and_sets_delivered_at_once() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1867,7 +1867,7 @@ async fn addressees_first_poll_delivers_the_message_and_sets_delivered_at_once()
 /// (working) succession underneath it.
 #[tokio::test]
 async fn message_to_a_role_instance_whose_session_died_is_delivered_to_the_successor_bind_poll() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1967,7 +1967,7 @@ async fn message_to_a_role_instance_whose_session_died_is_delivered_to_the_succe
 /// this test only ever exercises the FIRST (delivery-not-wired) today.
 #[tokio::test]
 async fn qa3_full_consumption_trail_send_poll_ack_disposition() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2135,7 +2135,7 @@ async fn qa3_full_consumption_trail_send_poll_ack_disposition() {
 /// of `invalid_transition`/`message_not_found` is ever present.
 #[tokio::test]
 async fn illegal_transition_matrix_and_message_not_found_are_refused() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2347,7 +2347,7 @@ async fn illegal_transition_matrix_and_message_not_found_are_refused() {
 /// successful outcomes is present.
 #[tokio::test]
 async fn each_disposition_vocabulary_member_dispositions_an_acknowledged_fixture() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2417,7 +2417,7 @@ async fn each_disposition_vocabulary_member_dispositions_an_acknowledged_fixture
 /// the call hits `INVALID_PARAMS`; `invalid_disposition` is absent.
 #[tokio::test]
 async fn disposition_with_out_of_set_value_is_refused_invalid_disposition() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2469,7 +2469,7 @@ async fn disposition_with_out_of_set_value_is_refused_invalid_disposition() {
 /// the call never executes, so `disposition_note` is never written.
 #[tokio::test]
 async fn disposition_note_round_trips_to_the_stored_row() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2533,7 +2533,7 @@ async fn disposition_note_round_trips_to_the_stored_row() {
 #[traced_test]
 #[tokio::test]
 async fn ack_and_disposition_from_non_addressee_are_refused_not_addressee_and_logged() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2644,7 +2644,7 @@ async fn ack_and_disposition_from_non_addressee_are_refused_not_addressee_and_lo
 /// `not_attached` is absent.
 #[tokio::test]
 async fn ack_and_disposition_from_unattached_session_are_refused_not_attached() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2718,7 +2718,7 @@ async fn ack_and_disposition_from_unattached_session_are_refused_not_attached() 
 /// `INVALID_PARAMS` (parse failure), never `PERMISSION_DENIED_CODE`.
 #[tokio::test]
 async fn ack_and_disposition_from_read_observer_token_are_refused_pre_dispatch() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2814,7 +2814,7 @@ async fn ack_and_disposition_from_read_observer_token_are_refused_pre_dispatch()
 #[traced_test]
 #[tokio::test]
 async fn disposition_note_log_entry_carries_discrete_structured_field_not_spliced() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -2937,7 +2937,7 @@ async fn disposition_note_log_entry_carries_discrete_structured_field_not_splice
 /// anchor fails before the audit-row check is ever meaningfully exercised.
 #[tokio::test]
 async fn disposition_emits_exactly_one_disposition_typed_audit_record() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await

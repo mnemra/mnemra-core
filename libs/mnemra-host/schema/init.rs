@@ -1,7 +1,9 @@
 //! Schema initialization: `mnemra init`.
 //!
 //! Implements the first-run bootstrap sequence (R-0013-a, R-0013-b, R-0013-d,
-//! R-0013-e, R-0015-a, R-0015-h):
+//! R-0013-e, R-0015-a, R-0015-h). [`init`] takes a pool and covers steps 2
+//! and 3; the engine's `init_schema` runs steps 1 and 4 around it, because
+//! both need the superuser:
 //!
 //! 1. Enable the `vector` (pgvector) extension — structured error and NO
 //!    further work if this fails (R-0013-a).
@@ -9,7 +11,9 @@
 //!    tables + indexes (R-0013-b, R-0013-c). No timescaledb, no hypertables.
 //! 3. Create the `default` workspace row (idempotent) (R-0015-a, R-0015-h).
 //! 4. Create the four least-privilege DB roles via the superuser seam (R-0013-e).
-//! 5. Assert the health snapshot returns `overall: "ok"` (R-0004-g).
+//!
+//! `mnemra init` then asserts the health snapshot returns `overall: "ok"`
+//! (R-0004-g).
 //!
 //! # V0 scope note
 //!
@@ -20,10 +24,9 @@
 //! # Tasks 8/9 hook-in seam
 //!
 //! The per-artifact-type table generator (Tasks 8/9) adds tables against the
-//! same embedded engine. The seam is: call `init(engine, "vector")` once per
-//! engine lifetime, then use `engine.pool` (app-role) for DDL emitted by the
-//! Task 9 generator. The generator can use the `migrations::apply()` runner
-//! directly with its own migration slice.
+//! same database. The seam is: call `init(pool)` with the app-role pool, then
+//! use that pool for DDL emitted by the Task 9 generator. The generator can use
+//! the `migrations::apply()` runner directly with its own migration slice.
 //!
 //! # Task 25 hook-in seam
 //!
@@ -34,7 +37,7 @@
 use crate::schema::artifact_table::create_artifact_table;
 use crate::schema::history_trigger::create_history_machinery;
 use crate::schema::migrations::{Migration, MigrationError, apply as run_migrations};
-use crate::storage::postgres::engine::{EmbeddedEngine, ExtensionError};
+use crate::storage::postgres::engine::ExtensionError;
 use sqlx::PgPool;
 use std::error::Error;
 use std::fmt;
@@ -622,7 +625,7 @@ pub const ROLE_HEALTH: &str = "mnemra_health";
 
 /// Create the four least-privilege DB roles and apply their minimum grants.
 ///
-/// Called via the `pub(crate)` superuser seam on `EmbeddedEngine` (A-17).
+/// Called via the `pub(crate)` superuser seam on the embedded engine (A-17).
 /// Idempotent: uses `IF NOT EXISTS`.
 pub(crate) async fn create_least_privilege_roles(
     superuser_pool: &PgPool,
@@ -862,49 +865,32 @@ pub async fn health_snapshot(pool: &PgPool) -> Result<HealthSnapshot, StorageErr
 // init() — the main entry point
 // ---------------------------------------------------------------------------
 
-/// Bootstrap the mnemra schema on `engine`.
+/// Bootstrap the mnemra schema through `pool`, connected as the role that is
+/// to own it.
 ///
 /// # Steps
 ///
-/// 1. Enable `extension_name` (default: `"vector"`) via the superuser path.
-///    Returns `InitError::ExtensionUnavailable` and halts on failure (R-0013-a).
-/// 2. Run forward-only migrations (V0_MIGRATIONS) via the app-role pool.
-/// 3. Upsert the `default` workspace row (idempotent, R-0015-a/h).
-/// 4. Create per-artifact-type tables for all `FIXTURE_CONTENT_TYPES` (Tasks
+/// 1. Run forward-only migrations (V0_MIGRATIONS).
+/// 2. Upsert the `default` workspace row (idempotent, R-0015-a/h).
+/// 3. Create per-artifact-type tables for all `FIXTURE_CONTENT_TYPES` (Tasks
 ///    8/9). Each call to `create_artifact_table` + `create_history_machinery`
-///    is idempotent. This step runs BEFORE role creation so that the
-///    `GRANT ... ON ALL TABLES` in step 5 covers the newly created tables.
-/// 5. Create the four least-privilege roles (idempotent, R-0013-e).
-///    The grant covers all tables existing at call time — step 4 tables are
-///    included because they are created first.
+///    is idempotent.
+///
+/// The `vector` extension and the least-privilege roles need elevated
+/// privilege, so they are not created here. The embedded engine's
+/// `init_schema` wraps this function with both.
 ///
 /// # Idempotency
 ///
 /// Safe to run on an empty or already-initialized database. The migration
 /// runner skips applied versions; the default workspace insert uses
-/// `ON CONFLICT DO NOTHING`; roles use `IF NOT EXISTS`; artifact-table
-/// generator uses `CREATE TABLE/INDEX IF NOT EXISTS` and
-/// `CREATE OR REPLACE TRIGGER`.
-///
-/// # Negative-path seam note
-///
-/// `extension_name` is parameterized so the pgvector-unavailable negative path
-/// is testable: pass a bogus extension name (e.g. `"nonexistent_extension"`)
-/// to exercise the refusal path. The real production call uses `"vector"`.
-/// Fidelity limit: this exercises the structured-error refusal code path, not a
-/// genuinely-missing pgvector (the bundled engine always has the extension).
-pub async fn init(engine: &EmbeddedEngine, extension_name: &str) -> Result<(), InitError> {
-    // Step 1: enable pgvector (or the injected test extension name).
-    // HALT on failure — do NOT proceed with schema creation (R-0013-a).
-    engine
-        .ensure_extension(extension_name)
-        .await
-        .map_err(InitError::ExtensionUnavailable)?;
+/// `ON CONFLICT DO NOTHING`; artifact-table generator uses
+/// `CREATE TABLE/INDEX IF NOT EXISTS` and `CREATE OR REPLACE TRIGGER`.
+pub async fn init(pool: &PgPool) -> Result<(), InitError> {
+    // Step 1: run forward-only migrations.
+    run_migrations(pool, V0_MIGRATIONS).await?;
 
-    // Step 2: run forward-only migrations via the app-role pool.
-    run_migrations(engine.pool.as_ref(), V0_MIGRATIONS).await?;
-
-    // Step 3: upsert the `default` workspace row (idempotent).
+    // Step 2: upsert the `default` workspace row (idempotent).
     // Uses the deterministic UUID constant so it can be found by either id or name.
     sqlx::query(
         "INSERT INTO workspaces (id, name)
@@ -912,28 +898,19 @@ pub async fn init(engine: &EmbeddedEngine, extension_name: &str) -> Result<(), I
          ON CONFLICT (name) DO NOTHING",
     )
     .bind(DEFAULT_WORKSPACE_ID)
-    .execute(engine.pool.as_ref())
+    .execute(pool)
     .await
     .map_err(|e| InitError::Db(Box::new(e)))?;
 
-    // Step 4: create per-artifact-type tables for all fixture types (Tasks 8/9).
+    // Step 3: create per-artifact-type tables for all fixture types (Tasks 8/9).
     //
     // Generator-executed (not through migrations::apply) because per-type DDL
     // is structural but not authored ahead of time — the set grows at
     // plugin-registration (Task 19 seam).
-    //
-    // Run BEFORE create_least_privilege_roles (step 5) so that the
-    // `GRANT ... ON ALL TABLES` covers tables created here.
     for type_name in FIXTURE_CONTENT_TYPES {
-        create_artifact_table(engine.pool.as_ref(), type_name).await?;
-        create_history_machinery(engine.pool.as_ref(), type_name).await?;
+        create_artifact_table(pool, type_name).await?;
+        create_history_machinery(pool, type_name).await?;
     }
-
-    // Step 5: create the four least-privilege roles via the superuser seam (A-17).
-    engine
-        .create_least_privilege_roles()
-        .await
-        .map_err(InitError::Db)?;
 
     Ok(())
 }

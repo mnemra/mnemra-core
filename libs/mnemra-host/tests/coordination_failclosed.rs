@@ -66,7 +66,7 @@ use mnemra_host::coordination::write_path::{
     CoordinationFault, CoordinationTxn, PgCoordinationStore, StorageFailure, Unavailable,
     WriteResult,
 };
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -109,7 +109,7 @@ fn ctx_for(workspace_id: Uuid) -> WorkspaceCtx {
 /// assertions fail because the emit-guarantee is absent.
 #[tokio::test]
 async fn audit_emit_failure_rolls_back_the_state_transition() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -190,7 +190,7 @@ async fn audit_emit_failure_rolls_back_the_state_transition() {
 /// working pool makes it red because the *guarantee* is absent.
 #[tokio::test]
 async fn injected_store_unavailability_fails_closed_with_nothing_committed() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -248,7 +248,7 @@ async fn injected_store_unavailability_fails_closed_with_nothing_committed() {
     let audit_rows: (i64,) =
         sqlx::query_as("SELECT count(*) FROM coordination_audit WHERE workspace_id = $1")
             .bind(workspace_id)
-            .fetch_one(&db.pool)
+            .fetch_one(&*db.pool)
             .await
             .expect("coordination_audit count query must execute");
     assert_eq!(

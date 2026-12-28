@@ -86,11 +86,11 @@ sign-ceremony key wasm manifest:
 # No recipe has --fix side effects.
 # ---------------------------------------------------------------------------
 
-# PG-touching integration test binaries (23 members).
+# PG-touching integration test binaries (24 members).
 # Defined once; verify-test, verify-test-hooks, and verify-coverage-pg all
 # reference this variable so the list stays in sync (R-0022: identical
 # serialization directive across all three). verify-coverage-membership
-# below count-pins this at 23 as a mechanical drift guard.
+# below count-pins this at 24 as a mechanical drift guard.
 # These binaries run at --test-threads 1 to prevent concurrent embedded-Postgres
 # teardown races (SIGABRT / signal 6, #1852 / Tier-1 CI-flake fix).
 # startup_run_full (T5, #1992, R-0022-a): both scenarios reach real
@@ -125,9 +125,9 @@ sign-ceremony key wasm manifest:
 # serialization; it belongs in this shared list (silent-failure class #2004 —
 # a PG-touching coordination suite left out of PG_TEST_FLAGS never runs under
 # verify-test and passes anyway).
-PG_TEST_FLAGS := "--test actors_entity --test admin_token --test admin_token_behavior --test artifact_list_paging --test artifact_list_paging_whitebox --test artifact_machinery --test content_schema --test coordination_failclosed --test coordination_leases --test coordination_messages --test coordination_schema --test coordination_session_plane --test identity_builtins --test invoke_health_gate --test mcp_server --test mcp_slice1_e2e --test mcp_verb_gate --test postgres_engine --test schema_init --test startup_population --test startup_run_full --test storage_contract_postgres --test tenancy_isolation"
+PG_TEST_FLAGS := "--test actors_entity --test admin_token --test admin_token_behavior --test artifact_list_paging --test artifact_list_paging_whitebox --test artifact_machinery --test content_schema --test coordination_failclosed --test coordination_leases --test coordination_messages --test coordination_schema --test coordination_session_plane --test coordination_write_commit --test identity_builtins --test invoke_health_gate --test mcp_server --test mcp_slice1_e2e --test mcp_verb_gate --test postgres_engine --test schema_init --test startup_population --test startup_run_full --test storage_contract_postgres --test tenancy_isolation"
 
-# Non-PG integration test binaries (19 members).
+# Non-PG integration test binaries (21 members).
 # These run at the default thread count — serialization is scoped to PG tests only (R-0021).
 # health_listener (T4, #1991, R-0022-b/R-0004-g): uses sqlx::connect_lazy against an
 # unreachable address to get a deterministic overall:"down" body — no embedded Postgres
@@ -444,7 +444,7 @@ verify-test-hooks: plugin
 # NONPG_TEST_FLAGS occurrence first, then check for PG_TEST_FLAGS in what's
 # left — that unambiguously finds only genuine standalone references.
 #
-# Count-pins PG_TEST_FLAGS=23 / NONPG_TEST_FLAGS=19 (mirrors the project's
+# Count-pins PG_TEST_FLAGS=24 / NONPG_TEST_FLAGS=21 (mirrors the project's
 # non-vacuity count-pin convention, e.g. verify-test's coordination_messages
 # 6/8 pin) so a silently emptied or partially-dropped variable fails loudly
 # rather than passing on token-presence alone.
@@ -507,8 +507,8 @@ verify-coverage-membership:
     # token-presence checks above would miss.
     pg_count="$(just --evaluate PG_TEST_FLAGS | grep -oE -- '--test [A-Za-z0-9_]+' | wc -l | tr -d ' ')"
     nonpg_count="$(just --evaluate NONPG_TEST_FLAGS | grep -oE -- '--test [A-Za-z0-9_]+' | wc -l | tr -d ' ')"
-    if [[ "$pg_count" -ne 23 ]]; then
-        echo "membership check FAIL: PG_TEST_FLAGS has $pg_count members, expected 23 (update this pin if the variable's membership intentionally changed)"
+    if [[ "$pg_count" -ne 24 ]]; then
+        echo "membership check FAIL: PG_TEST_FLAGS has $pg_count members, expected 24 (update this pin if the variable's membership intentionally changed)"
         fail=1
     fi
     if [[ "$nonpg_count" -ne 21 ]]; then
@@ -530,7 +530,7 @@ verify-coverage-membership:
         echo "GATE coverage-membership FAIL"
         exit 1
     fi
-    echo "GATE coverage-membership PASS (union(verify-coverage-pg, verify-coverage-rest) == pre-shard selector set: PG_TEST_FLAGS [23], NONPG_TEST_FLAGS [21], -p mnemra-host --lib, --workspace --exclude mnemra-host; no drop, no dup)"
+    echo "GATE coverage-membership PASS (union(verify-coverage-pg, verify-coverage-rest) == pre-shard selector set: PG_TEST_FLAGS [24], NONPG_TEST_FLAGS [21], -p mnemra-host --lib, --workspace --exclude mnemra-host; no drop, no dup)"
 
 # ---------------------------------------------------------------------------
 # Supply-chain advisory scan (brain #3566; related #3617, #2278, #3604).

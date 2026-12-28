@@ -544,8 +544,8 @@ pub async fn run_with(config: RunConfig) -> Result<RunHandle, RunError> {
     // refactor (R-0037): `PostgresStorage` is a pure pool adapter and no
     // longer boots or owns an engine, so the engine is booted directly HERE
     // and the resulting pool is injected into `PostgresStorage::new`. Schema
-    // init needs `&EmbeddedEngine` directly (the superuser path for
-    // `ensure_extension` / `create_least_privilege_roles`).
+    // init goes through the engine's `init_schema`, which holds the superuser
+    // steps (the extension and the least-privilege roles).
     #[cfg(feature = "test-hooks")]
     if config.inject_failure == Some(InjectedFailure::StorageInit) {
         let injected: Box<dyn std::error::Error + Send + Sync> =
@@ -558,7 +558,8 @@ pub async fn run_with(config: RunConfig) -> Result<RunHandle, RunError> {
     storage::postgres::bootstrap_records_table(engine.pool.as_ref())
         .await
         .map_err(RunError::Storage)?;
-    schema::init::init(&engine, "vector")
+    engine
+        .init_schema("vector")
         .await
         .map_err(|e| RunError::Storage(Box::new(e)))?;
     let pg_pool = engine.pool.as_ref().clone();

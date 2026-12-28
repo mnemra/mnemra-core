@@ -295,32 +295,7 @@ jobs:
           hash="$(grep -E 'pub const (EMBEDDED_PG_VERSION|PGVECTOR_VERSION)|sha256:' libs/mnemra-host/storage/postgres/engine.rs | sha256sum | cut -d' ' -f1)"
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
-      # Postgres binary cache (theseus). `-p mnemra-host --lib` includes
-      # exactly one live-DB test (write_path.rs,
-      # clean_write_commits_state_and_flushes_exactly_one_audit_row —
-      # deliberately the ONLY `--lib` test that boots an engine) that calls
-      # `EmbeddedEngine::start()`. Before brain #3597's fix, this restore was
-      # load-bearing for correctness: `verify_pinned_artifacts()` hash-checked
-      # the pgvector shared library right after `setup()`, before
-      # `install_extension()` had ever written it, so a cold `~/.theseus` with
-      # no prior PG-touching test in this job to have installed pgvector first
-      # failed with a hash-pin "no such file" error. #3597 split that check in
-      # two — the pgvector library is now verified after the install-or-skip
-      # step, not before it — so `start()` succeeds from a genuinely cold
-      # `~/.theseus` (it installs pgvector itself), and this ordering bug no
-      # longer makes the restore load-bearing. It still is for a different
-      # reason: this job's `env:` has no `GITHUB_TOKEN` (unlike the `ci` job
-      # above, which has carried one at the job level since 2026-06-12,
-      # c11ae02 — three months before #3597 and the `verify-cold-start` gate
-      # existed, added generally to keep any PG-touching step in that job
-      # under the authenticated rate limit, not specifically for cold-start),
-      # so a cache miss here means an unauthenticated cold download of both
-      # artifacts from GitHub, which risks the unauthenticated API rate limit
-      # on a shared runner pool — restoring the cache avoids that path entirely,
-      # not just its round-trip cost. Found via CI failure on this job
-      # (dispatch 1626): the pre-shard single job never hit the ordering bug
-      # because its PG_TEST_FLAGS pass always ran before `-p mnemra-host
-      # --lib` in the same process/filesystem.
+      # Unused in this job since the live-database lib test moved out (#4161 T7); goes with the embedded engine.
       - name: Cache Postgres binaries (theseus)
         uses: actions/cache@v4
         with:

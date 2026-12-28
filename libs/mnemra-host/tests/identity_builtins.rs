@@ -21,13 +21,13 @@
 //! R-0030/R-0029): every test acquires the binary-wide shared engine via
 //! `shared_engine::shared_engine()` — no per-file boot-serialization mutex
 //! needed. Most tests then provision a fresh, isolated database via
-//! `EmbeddedEngine::provision_test_database()`. The one test needing the
+//! `FixtureHandle::provision_test_database()`. The one test needing the
 //! OPPOSITE precondition, `builtin_init_order_fails_without_schema_init`,
-//! gets it for free: `shared_engine()` only boots the engine
-//! (`EmbeddedEngine::start()`) — it never runs `schema::init::init()` against
-//! the shared engine's own APP_DB (only `provision_test_database()` does
-//! that, and only for its own freshly-created per-test database). So that
-//! test reads `engine.pool` (bound to APP_DB) directly, with no
+//! gets it for free: `shared_engine()` only boots the engine — it never runs
+//! `schema::init::init()` against the shared engine's own APP_DB (only
+//! `provision_test_database()` does that, and only for its own freshly-created
+//! per-test database). So that test takes the handle's `unprovisioned_pool()`
+//! (bound to APP_DB), with no
 //! `provision_test_database()` call — `builtins::init_all()` is read-only
 //! (`COUNT(*)` probes that fail fast on the first missing table), so this is
 //! safe with no pollution risk, and no other test in this binary touches
@@ -41,7 +41,7 @@ use mnemra_host::auth::workspace_ctx::WorkspaceCtx;
 use mnemra_host::builtins;
 use mnemra_host::builtins::agents::derive_agent_id;
 use mnemra_host::schema::init::DEFAULT_WORKSPACE_ID;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 use uuid::Uuid;
 
 /// Construct an Admin `WorkspaceCtx` scoped to `workspace_id` for tests.
@@ -83,7 +83,7 @@ fn ctx_for(workspace_id: Uuid) -> WorkspaceCtx {
 /// Validates the happy path: builtins ready → plugin load proceeds.
 #[tokio::test]
 async fn builtin_init_order_plugin_load_accepted_after_init_all() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -111,13 +111,18 @@ async fn builtin_init_order_fails_without_schema_init() {
     // `provision_test_database()` call) — that is exactly the "schema init
     // never ran" substrate this test needs: `shared_engine()` only boots the
     // engine, it never runs `schema::init::init()` against APP_DB, and no
-    // other test in this binary reads or writes through `engine.pool`
+    // other test in this binary reads or writes through `unprovisioned_pool()`
     // (every other test uses its own provisioned database). `init_all()`
     // itself never writes (read-only COUNT(*) probes that fail fast on the
     // first missing table), so probing APP_DB directly here is safe.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
 
-    let result = builtins::init_all(engine.pool.as_ref()).await;
+    let db = engine
+        .unprovisioned_pool()
+        .await
+        .expect("unprovisioned_pool should succeed");
+
+    let result = builtins::init_all(&db.pool).await;
 
     // Without schema init, the workspaces table doesn't exist → DB error
     // (or SchemaNotInitialized if we could query but found no default).
@@ -190,7 +195,7 @@ fn builtins_are_host_code_not_sandboxed_r0002b() {
 /// derived id — succeeds and returns the agent row.
 #[tokio::test]
 async fn agent_canonical_registration_succeeds() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -224,7 +229,7 @@ async fn agent_canonical_registration_succeeds() {
 /// R-0015-c: registration without a supplied id uses canonical derivation.
 #[tokio::test]
 async fn agent_registration_without_supplied_id_uses_canonical() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -256,7 +261,7 @@ async fn agent_registration_without_supplied_id_uses_canonical() {
 /// This is the must-test correctness assertion for R-0015-c.
 #[tokio::test]
 async fn agent_identity_mismatch_returns_structured_error() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -305,7 +310,7 @@ async fn agent_identity_mismatch_returns_structured_error() {
 /// AlreadyRegistered (idempotent, not silent overwrite).
 #[tokio::test]
 async fn agent_re_registration_returns_already_registered() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -348,7 +353,7 @@ async fn agent_re_registration_returns_already_registered() {
 /// R-0015-a/h: create, list, and delete workspace lifecycle.
 #[tokio::test]
 async fn workspace_lifecycle_create_list_delete() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -391,7 +396,7 @@ async fn workspace_lifecycle_create_list_delete() {
 /// R-0015-h: the `default` workspace cannot be deleted.
 #[tokio::test]
 async fn workspace_cannot_delete_default() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -418,7 +423,7 @@ async fn workspace_cannot_delete_default() {
 /// R-0015-b: register, get, and list users.
 #[tokio::test]
 async fn user_crud_round_trip() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -455,7 +460,7 @@ async fn user_crud_round_trip() {
 /// R-0015-b: registering a duplicate username returns AlreadyExists.
 #[tokio::test]
 async fn user_duplicate_username_returns_error() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -486,7 +491,7 @@ async fn user_duplicate_username_returns_error() {
 /// R-0015-e: open, list active, and close a session.
 #[tokio::test]
 async fn session_lifecycle_open_list_close() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -546,7 +551,7 @@ async fn session_lifecycle_open_list_close() {
 /// R-0015-g: create, list, and delete projects; plugin scoping prerequisite.
 #[tokio::test]
 async fn project_crud_round_trip_and_exists_check() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -605,7 +610,7 @@ async fn project_crud_round_trip_and_exists_check() {
 /// R-0015-g: duplicate project name in same workspace returns AlreadyExists.
 #[tokio::test]
 async fn project_duplicate_name_in_workspace_returns_error() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
