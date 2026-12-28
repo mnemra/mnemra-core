@@ -45,17 +45,16 @@
 //!
 //! Most tests acquire the binary-wide shared engine
 //! (`shared_engine::shared_engine()`) and provision their own fresh, isolated
-//! database via `EmbeddedEngine::provision_test_database()` (which runs the
+//! database via `FixtureHandle::provision_test_database()` (which runs the
 //! same `V0_MIGRATIONS` sequence `schema::init::init()` runs — so the
 //! leases/messages migrations run automatically once Forge appends them). Each
 //! test uses fresh `Uuid` workspace ids and unique resources, so the
 //! double-insert test cannot contaminate siblings even though the engine is
 //! shared. The idempotency test (`coordination_migrations_idempotent_*`) is the
-//! one exception: it boots a FRESH `EmbeddedEngine::start()` to exercise the
-//! public `init()` re-run surface twice, mirroring
-//! `schema_init.rs::init_idempotent`. That makes this the first binary to mix
-//! the shared-engine fixture with a raw `EmbeddedEngine::start()`; the two
-//! operate on independent Postgres instances.
+//! one exception: it boots a FRESH engine of its own to exercise the
+//! `init_schema` re-run path twice, mirroring `schema_init.rs::init_idempotent`.
+//! That makes this the first binary to mix the shared-engine fixture with a raw
+//! engine; the two operate on independent Postgres instances.
 //!
 //! ## Realization-coupling note (`session_id`)
 //!
@@ -68,8 +67,8 @@
 #[path = "common/shared_engine.rs"]
 mod shared_engine;
 
-use mnemra_host::schema::init::init;
 use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -317,7 +316,7 @@ async fn insert_message(
 /// module doc's realization-coupling note).
 #[tokio::test]
 async fn leases_table_has_expected_column_shape() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -369,7 +368,7 @@ async fn leases_table_has_expected_column_shape() {
 /// types and nullability.
 #[tokio::test]
 async fn messages_table_has_expected_column_shape() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -435,7 +434,7 @@ async fn messages_table_has_expected_column_shape() {
 /// with.
 #[tokio::test]
 async fn leases_terminal_state_is_closed_by_check_constraint() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -457,7 +456,7 @@ async fn leases_terminal_state_is_closed_by_check_constraint() {
 /// obsolete}`, each by a CHECK constraint. Structural.
 #[tokio::test]
 async fn messages_state_and_disposition_are_closed_by_check_constraints() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -493,7 +492,7 @@ async fn messages_state_and_disposition_are_closed_by_check_constraints() {
 /// structural insert failure.
 #[tokio::test]
 async fn leases_out_of_set_terminal_state_is_rejected_by_check() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -535,7 +534,7 @@ async fn leases_out_of_set_terminal_state_is_rejected_by_check() {
 /// inserts.
 #[tokio::test]
 async fn messages_out_of_set_state_is_rejected_by_check() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -568,7 +567,7 @@ async fn messages_out_of_set_state_is_rejected_by_check() {
 /// message (disposition NULL) inserts.
 #[tokio::test]
 async fn messages_out_of_set_disposition_is_rejected_by_check() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -614,7 +613,7 @@ async fn messages_out_of_set_disposition_is_rejected_by_check() {
 /// require a separate redundant one).
 #[tokio::test]
 async fn leases_has_partial_unique_index_on_live_resource() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -644,7 +643,7 @@ async fn leases_has_partial_unique_index_on_live_resource() {
 /// structural half of QA-1, before any tool exists.
 #[tokio::test]
 async fn leases_second_live_lease_on_same_resource_is_rejected() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -682,7 +681,7 @@ async fn leases_second_live_lease_on_same_resource_is_rejected() {
 /// would fail). Only the correct partial index passes both.
 #[tokio::test]
 async fn leases_terminal_lease_does_not_block_new_live_lease() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -715,7 +714,7 @@ async fn leases_terminal_lease_does_not_block_new_live_lease() {
 /// `WHERE dispositioned_at IS NULL`).
 #[tokio::test]
 async fn messages_has_undispositioned_per_addressee_index() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -750,7 +749,7 @@ async fn messages_has_undispositioned_per_addressee_index() {
 /// correct and a composite FK would be a deviation. This asserts single-column.
 #[tokio::test]
 async fn coordination_tables_workspace_not_null_and_single_col_core_fks() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -820,7 +819,7 @@ async fn coordination_tables_workspace_not_null_and_single_col_core_fks() {
 /// in red for the right reason rather than passing against absent tables.
 #[tokio::test]
 async fn coordination_tables_do_not_reach_content_tables() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -883,7 +882,7 @@ async fn coordination_tables_do_not_reach_content_tables() {
 /// non-empty, so the "no FK between them" assertion is not vacuous in red.
 #[tokio::test]
 async fn leases_and_messages_have_no_cross_table_fk() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -924,10 +923,11 @@ async fn coordination_migrations_idempotent_and_tables_present_after_reinit() {
         .await
         .expect("a fresh embedded Postgres engine must start");
 
-    init(&engine, "vector")
+    engine
+        .init_schema("vector")
         .await
         .expect("first init must succeed");
-    init(&engine, "vector").await.expect(
+    engine.init_schema("vector").await.expect(
         "second init must be an idempotent no-op — re-running the migrations \
          must not error (AC7: additive / forward-only / idempotent)",
     );
@@ -995,7 +995,7 @@ fn assert_append_only_rejection(err: &sqlx::Error, what: &str) {
 /// coordination write depends on it) and the row reads back unchanged.
 #[tokio::test]
 async fn coordination_audit_insert_is_allowed() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1020,7 +1020,7 @@ async fn coordination_audit_insert_is_allowed() {
 /// rejection is the trigger, not a setup fault.
 #[tokio::test]
 async fn coordination_audit_update_is_rejected() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1054,7 +1054,7 @@ async fn coordination_audit_update_is_rejected() {
 /// row survives. (Whole-table truncation is not covered here: #4330.)
 #[tokio::test]
 async fn coordination_audit_row_removal_is_rejected() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -1086,7 +1086,7 @@ async fn coordination_audit_row_removal_is_rejected() {
 /// statement-level so the rejection does not depend on the data.
 #[tokio::test]
 async fn coordination_audit_zero_row_mutation_is_rejected() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await

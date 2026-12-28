@@ -18,7 +18,7 @@
 //! Acquisition-migrated onto the shared-engine fixture: each test acquires
 //! the binary-wide shared engine via `shared_engine::shared_engine()` and
 //! provisions its own fresh, isolated database via
-//! `EmbeddedEngine::provision_test_database()` — no per-file
+//! `FixtureHandle::provision_test_database()` — no per-file
 //! boot-serialization mutex needed. The fixture's own get-or-init semantics
 //! guarantee exactly-once boot; the per-file boot-serialization mutex
 //! previously here is retired as vestigial (R-0029).
@@ -43,14 +43,14 @@ mod common;
 #[path = "common/shared_engine.rs"]
 mod shared_engine;
 
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
 use mnemra_host::storage::postgres::{self, PostgresStorage};
+use shared_engine::FixtureHandle;
 use std::sync::Arc;
 
 /// Start a fresh `PostgresStorage` against a freshly-provisioned, isolated
 /// test database on the binary-wide shared engine.
 async fn start() -> PostgresStorage {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -58,7 +58,7 @@ async fn start() -> PostgresStorage {
     postgres::bootstrap_records_table(&db.pool)
         .await
         .expect("bootstrap_records_table should succeed");
-    PostgresStorage::new(Arc::new(db.pool))
+    PostgresStorage::new(Arc::new(db.pool.clone()))
 }
 
 // ---------------------------------------------------------------------------

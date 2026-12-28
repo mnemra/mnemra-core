@@ -113,17 +113,16 @@
 //!   out of this lint's `tests/` scan scope, so this binary's own test code
 //!   has no textual match today. Named here by contract (and because T7's
 //!   union needs it), not because an active match is currently suppressed.
-//! - **`WholeBinary { binary: "schema_init" }`** — `schema::init::init()` is
-//!   engine-hardwired (`schema/init.rs:667`), so `schema_init.rs`'s tests
-//!   need a fresh, independent engine per run; deliberately NOT migrated onto
-//!   the shared fixture (plan Task 3 amendment). The `init_on()` production
-//!   refactor that would close this gap is deferred to task **#2069** — that
-//!   deferred task is this entry's removal tripwire: once `init_on()` lands
-//!   and `schema_init.rs` migrates onto the fixture, this entry comes out.
+//! - **`WholeBinary { binary: "schema_init" }`** — `schema_init.rs` drives
+//!   the engine's `init_schema` against a fresh, independent engine per test;
+//!   deliberately NOT migrated onto the shared fixture (plan Task 3
+//!   amendment). `schema::init::init()` takes a pool since #4161 T7 (absorbing
+//!   #2069); the entry comes out when `schema_init.rs` migrates onto a
+//!   schema-less database from the fixture (#4161 T12).
 //! - **`Function { binary: "coordination_schema", function:
 //!   "coordination_migrations_idempotent_and_tables_present_after_reinit" }`**
 //!   — the one function in `coordination_schema.rs` that boots a fresh
-//!   `EmbeddedEngine::start()` to exercise the public `init()` re-run surface
+//!   `EmbeddedEngine::start()` to exercise the `init_schema` re-run path
 //!   twice (mirrors `schema_init.rs::init_idempotent`); the other 15 tests in
 //!   that file correctly use `shared_engine::shared_engine()` and stay fully
 //!   covered by the guard (see the Task 6 amendment above and

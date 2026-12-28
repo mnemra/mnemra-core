@@ -44,7 +44,7 @@
 //! Acquisition-migrated onto the shared-engine fixture (T3 sub-run,
 //! R-0030/R-0029): each test acquires the binary-wide shared engine via
 //! `shared_engine::shared_engine()` and provisions its own fresh, isolated
-//! database via `EmbeddedEngine::provision_test_database()` (which itself
+//! database via `FixtureHandle::provision_test_database()` (which itself
 //! runs the same schema-init sequence `init()` used to run) — no per-file
 //! boot-serialization mutex needed. The fixture's own get-or-init
 //! semantics guarantee exactly-once boot; a second lock here would be
@@ -54,7 +54,7 @@
 #[path = "common/shared_engine.rs"]
 mod shared_engine;
 
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 
 // ---------------------------------------------------------------------------
 // R-0008-c — admin_tokens table exists with exactly six columns
@@ -75,7 +75,7 @@ use mnemra_host::storage::postgres::engine::EmbeddedEngine;
 #[tokio::test]
 async fn admin_tokens_table_exists_after_init() {
     // R-0008-c: admin_tokens table must exist after mnemra init.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -86,7 +86,7 @@ async fn admin_tokens_table_exists_after_init() {
          FROM information_schema.tables
          WHERE table_schema = 'public' AND table_name = 'admin_tokens'",
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(&*db.pool)
     .await
     .expect("information_schema.tables query failed");
 
@@ -112,7 +112,7 @@ async fn admin_tokens_table_exists_after_init() {
 #[tokio::test]
 async fn admin_tokens_has_exactly_six_columns() {
     // R-0008-c, R-0008-h
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -123,7 +123,7 @@ async fn admin_tokens_has_exactly_six_columns() {
          FROM information_schema.columns
          WHERE table_schema = 'public' AND table_name = 'admin_tokens'",
     )
-    .fetch_one(&db.pool)
+    .fetch_one(&*db.pool)
     .await
     .expect("information_schema.columns count query failed");
 
@@ -155,7 +155,7 @@ async fn admin_tokens_has_exactly_six_columns() {
 #[tokio::test]
 async fn admin_tokens_column_types_correct() {
     // R-0008-c: each column must exist with the right data type.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -182,7 +182,7 @@ async fn admin_tokens_column_types_correct() {
                AND column_name  = $1",
         )
         .bind(*col_name)
-        .fetch_optional(&db.pool)
+        .fetch_optional(&*db.pool)
         .await
         .expect("information_schema.columns query failed");
 
@@ -233,7 +233,7 @@ async fn admin_tokens_column_types_correct() {
 #[tokio::test]
 async fn admin_tokens_workspace_id_is_not_nullable() {
     // R-0008-d: workspace_id NOT NULL — absence of workspace claim is a schema violation.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -246,7 +246,7 @@ async fn admin_tokens_workspace_id_is_not_nullable() {
            AND table_name   = 'admin_tokens'
            AND column_name  = 'workspace_id'",
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(&*db.pool)
     .await
     .expect("information_schema.columns query failed");
 
@@ -284,7 +284,7 @@ async fn admin_tokens_workspace_id_is_not_nullable() {
 #[tokio::test]
 async fn admin_tokens_token_hash_is_not_nullable() {
     // R-0008-b: token_hash NOT NULL — raw bytes are never stored; hash must always be present.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -297,7 +297,7 @@ async fn admin_tokens_token_hash_is_not_nullable() {
            AND table_name   = 'admin_tokens'
            AND column_name  = 'token_hash'",
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(&*db.pool)
     .await
     .expect("information_schema.columns query failed");
 
@@ -330,7 +330,7 @@ async fn admin_tokens_token_hash_is_not_nullable() {
 #[tokio::test]
 async fn admin_tokens_token_hash_has_unique_constraint() {
     // R-0008-b: token_hash UNIQUE — each hash must map to at most one token row.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -349,7 +349,7 @@ async fn admin_tokens_token_hash_has_unique_constraint() {
            AND kcu.column_name    = 'token_hash'
            AND tc.constraint_type = 'UNIQUE'",
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(&*db.pool)
     .await
     .expect("table_constraints query failed");
 
@@ -377,7 +377,7 @@ async fn admin_tokens_token_hash_has_unique_constraint() {
 #[tokio::test]
 async fn admin_tokens_id_is_primary_key() {
     // R-0008-c: id UUID PK.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -394,7 +394,7 @@ async fn admin_tokens_id_is_primary_key() {
            AND kcu.column_name    = 'id'
            AND tc.constraint_type = 'PRIMARY KEY'",
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(&*db.pool)
     .await
     .expect("table_constraints query failed");
 
@@ -418,7 +418,7 @@ async fn admin_tokens_id_is_primary_key() {
 #[tokio::test]
 async fn admin_tokens_scopes_is_not_nullable() {
     // R-0008-c: scopes TEXT[] NOT NULL.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -431,7 +431,7 @@ async fn admin_tokens_scopes_is_not_nullable() {
            AND table_name   = 'admin_tokens'
            AND column_name  = 'scopes'",
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(&*db.pool)
     .await
     .expect("information_schema.columns query failed");
 
@@ -460,7 +460,7 @@ async fn admin_tokens_scopes_is_not_nullable() {
 #[tokio::test]
 async fn admin_tokens_created_at_is_not_nullable() {
     // R-0008-c: created_at TIMESTAMPTZ NOT NULL.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -473,7 +473,7 @@ async fn admin_tokens_created_at_is_not_nullable() {
            AND table_name   = 'admin_tokens'
            AND column_name  = 'created_at'",
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(&*db.pool)
     .await
     .expect("information_schema.columns query failed");
 
@@ -502,7 +502,7 @@ async fn admin_tokens_created_at_is_not_nullable() {
 #[tokio::test]
 async fn admin_tokens_rotated_at_is_nullable() {
     // R-0008-c: rotated_at TIMESTAMPTZ — nullable (no NOT NULL constraint).
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -515,7 +515,7 @@ async fn admin_tokens_rotated_at_is_nullable() {
            AND table_name   = 'admin_tokens'
            AND column_name  = 'rotated_at'",
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(&*db.pool)
     .await
     .expect("information_schema.columns query failed");
 
@@ -566,7 +566,7 @@ async fn admin_tokens_rotated_at_is_nullable() {
 #[tokio::test]
 async fn admin_tokens_has_no_signing_key_column() {
     // R-0008-h: no second signing key column in admin_tokens.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -588,7 +588,7 @@ async fn admin_tokens_has_no_signing_key_column() {
                 OR column_name ILIKE '%cert%'
                 OR column_name ILIKE '%signature%')",
     )
-    .fetch_one(&db.pool)
+    .fetch_one(&*db.pool)
     .await
     .expect("information_schema.columns key-material query failed");
 
@@ -760,7 +760,7 @@ async fn admin_tokens_has_no_signing_key_column() {
 //       ",
 //   }
 //
-//   The `init(&engine, "vector")` call in these tests then creates the table
+//   Schema init in these tests then creates the table
 //   and all assertions in this file flip from red to green.
 //
 // ## verify: [] rationale

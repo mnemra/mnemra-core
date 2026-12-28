@@ -1040,20 +1040,12 @@ impl CoordinationTxn {
 // tests in `tests/coordination_failclosed.rs` do not cover.
 // ---------------------------------------------------------------------------
 //
-// Scope note (this dispatch is forbid-scoped from `libs/mnemra-host/tests/`):
-// everything below that needs NO live Postgres (reason-code mapping, the
-// op-log shape incl. refusals, the target tag) is self-tested here as an
-// in-module `#[cfg(test)]` unit test. ONE exception boots a real embedded
-// engine directly (`crate::storage::postgres::engine::EmbeddedEngine`, always
-// compiled — not a `tests/common/` fixture) for the happy-path commit + audit
-// round-trip: it is the ONLY thing that proves the `INSERT INTO
-// coordination_audit` in `flush_staged_audit` above actually runs and is
-// well-formed — none of AC1 (skips the flush by design)/AC2 (short-circuits
-// before `begin`, body never runs)/AC3 (times out on `begin`) execute it. A
-// single, non-concurrent engine boot added to `cargo test -p mnemra-host
-// --lib` does not interact with the `--test-threads 1` PG-group race
-// (#1852) that motivates that directive — no other `--lib` test boots an
-// engine, so there is nothing for it to race with.
+// Scope note: what needs NO live Postgres (reason-code mapping, the op-log
+// shape incl. refusals, the target tag) is self-tested here as an in-module
+// `#[cfg(test)]` unit test. The happy-path commit + audit round-trip needs a
+// database, so it lives in `tests/coordination_write_commit.rs`: it is what
+// proves the `INSERT INTO coordination_audit` in `flush_staged_audit` above
+// actually runs and is well-formed. `cargo test --lib` itself boots no engine.
 //
 // NOT self-tested here, flagged for Warden's #2290 review: the refusal path's
 // rollback (`WriteResult::Refuse` → no state, no audit) against a REAL txn —
@@ -1294,109 +1286,6 @@ mod tests {
             logs_contain(&format!("actor_id=Some({actor})")),
             "R-0075-a: a refusal op-log entry must also carry the actor_id field \
              when the body had resolved an actor before refusing"
-        );
-    }
-
-    // -----------------------------------------------------------------
-    // Happy path (mirrors AC2's shape, no fault injected) — the ONLY test
-    // (self- or red-) that exercises `flush_staged_audit`'s real INSERT.
-    // Boots its own embedded engine directly (not `tests/common/`) — see the
-    // module-level scope note above for why this one live-DB test lives here.
-    // (Deliberately still the ONLY `--lib` test that boots an engine — see
-    // that same scope note re: the #1852 PG-group race — so the R-0075-a
-    // `record_acting_actor` end-to-end wiring check below is folded into
-    // THIS test rather than added as a second live-DB test.)
-    // -----------------------------------------------------------------
-
-    #[tracing_test::traced_test]
-    #[tokio::test]
-    async fn clean_write_commits_state_and_flushes_exactly_one_audit_row() {
-        use crate::auth::role::Role;
-        use crate::storage::postgres::engine::EmbeddedEngine;
-
-        let engine = EmbeddedEngine::start()
-            .await
-            .expect("embedded engine must start");
-        let db = engine
-            .provision_test_database()
-            .await
-            .expect("provision_test_database should succeed");
-
-        let workspace_id = Uuid::new_v4();
-        let actor_name = format!("coord-green-happy-{}", Uuid::new_v4());
-        let body_name = actor_name.clone();
-        let ctx = WorkspaceCtx::new(workspace_id, Role::Admin, Uuid::new_v4());
-
-        let store = PgCoordinationStore::new(Arc::new(db.pool.clone()), Duration::from_secs(10));
-
-        let result = store
-            .run_write(
-                &ctx,
-                CoordinationOp::AttachBind,
-                move |tx: &mut CoordinationTxn| {
-                    Box::pin(async move {
-                        let ws = tx.workspace_id();
-                        let row: (Uuid,) = sqlx::query_as(
-                            "INSERT INTO actors (workspace_id, actor_type, name) \
-                             VALUES ($1, 'agent', $2) RETURNING id",
-                        )
-                        .bind(ws)
-                        .bind(&body_name)
-                        .fetch_one(tx.conn())
-                        .await
-                        .map_err(|e| StorageFailure(Box::new(e)))?;
-                        tx.stage_audit(AuditRecord::registration(ws, row.0, &body_name));
-                        // R-0075-a: record the freshly-minted actor as the
-                        // acting actor for this write — this is the real
-                        // `run_write` wiring under test below (not just
-                        // `log_outcome`'s own field-emission behavior, which
-                        // the decoupled unit tests above already cover).
-                        tx.record_acting_actor(row.0);
-                        Ok(WriteResult::Commit(row.0))
-                    })
-                },
-            )
-            .await;
-
-        assert!(
-            matches!(result, Ok(WriteResult::Commit(_))),
-            "a clean write with no fault injected must commit: {result:?}"
-        );
-        let minted_actor_id = match &result {
-            Ok(WriteResult::Commit(id)) => *id,
-            _ => unreachable!("checked above"),
-        };
-
-        assert!(
-            logs_contain(&format!("actor_id=Some({minted_actor_id})")),
-            "R-0075-a end-to-end: `run_write` must read back the actor the body \
-             recorded via `record_acting_actor` and surface it on the op-log \
-             entry as actor_id — not just when `log_outcome` is called directly, \
-             but through the machinery's own tx-read-after-body wiring"
-        );
-
-        let present: Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM actors WHERE workspace_id = $1 AND name = $2")
-                .bind(workspace_id)
-                .bind(&actor_name)
-                .fetch_optional(&db.pool)
-                .await
-                .expect("actor read-back query must execute");
-        assert!(
-            present.is_some(),
-            "the committed actor must be present on read-back"
-        );
-
-        let audit_rows: (i64,) =
-            sqlx::query_as("SELECT count(*) FROM coordination_audit WHERE workspace_id = $1")
-                .bind(workspace_id)
-                .fetch_one(&db.pool)
-                .await
-                .expect("coordination_audit count query must execute");
-        assert_eq!(
-            audit_rows.0, 1,
-            "a clean privileged write must flush exactly the one staged audit row \
-             (R-0075-c: audited-or-failed — this is the audited-and-succeeded half)"
         );
     }
 }

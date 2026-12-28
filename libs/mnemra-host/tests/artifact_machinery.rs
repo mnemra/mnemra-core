@@ -13,7 +13,7 @@
 //! Acquisition-migrated onto the shared-engine fixture (T3 sub-run,
 //! R-0030/R-0029): each test acquires the binary-wide shared engine via
 //! `shared_engine::shared_engine()` and provisions its own fresh, isolated
-//! database via `EmbeddedEngine::provision_test_database()` — which runs the
+//! database via `FixtureHandle::provision_test_database()` — which runs the
 //! same schema-init sequence `init()` used to run. No per-file
 //! boot-serialization mutex needed — the fixture's own get-or-init
 //! semantics guarantee exactly-once boot.
@@ -38,7 +38,7 @@ use mnemra_host::projection::fixture_projection::{
 };
 use mnemra_host::projection::refresh_queue::new_refresh_queue;
 use mnemra_host::projection::worker::RefreshWorker;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 
 /// The fixture type used by all tests in this file.
 const FIXTURE_TYPE: &str = "echo_fixture";
@@ -88,12 +88,12 @@ async fn insert_fixture_row(pool: &sqlx::PgPool, id: &str, frontmatter: &str) {
 /// pre-update frontmatter value's `::text` representation.
 #[tokio::test]
 async fn r0001e_update_writes_byte_exact_history_row() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
-    let pool = &db.pool;
+    let pool = &*db.pool;
 
     let artifact_id = "TESTULID00000000091";
     insert_fixture_row(pool, artifact_id, VALID_FRONTMATTER).await;
@@ -158,12 +158,12 @@ async fn r0001e_update_writes_byte_exact_history_row() {
 /// be present.
 #[tokio::test]
 async fn r0001e_delete_writes_history_row_before_removal() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
-    let pool = &db.pool;
+    let pool = &*db.pool;
 
     let artifact_id = "TESTULID00000000092";
     insert_fixture_row(pool, artifact_id, VALID_FRONTMATTER).await;
@@ -232,12 +232,12 @@ async fn r0001e_delete_writes_history_row_before_removal() {
 /// 'DELETE' in that order (R-0001-e composite).
 #[tokio::test]
 async fn r0001e_update_then_delete_produces_two_history_rows() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
-    let pool = &db.pool;
+    let pool = &*db.pool;
 
     let artifact_id = "TESTULID00000000093";
     insert_fixture_row(pool, artifact_id, VALID_FRONTMATTER).await;
@@ -292,12 +292,12 @@ async fn r0001e_update_then_delete_produces_two_history_rows() {
 /// The matview assertion is therefore deterministic.
 #[tokio::test]
 async fn r0001f_enqueue_drain_matview_reflects_write() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
-    let pool = &db.pool;
+    let pool = &*db.pool;
 
     // Create the fixture matview.
     create_echo_fixture_projection(pool)
@@ -387,12 +387,12 @@ async fn r0001f_enqueue_drain_matview_reflects_write() {
 /// requiring the tokio `time` feature.
 #[tokio::test]
 async fn r0001f_concurrent_refresh_does_not_block_reads() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
-    let pool = &db.pool;
+    let pool = &*db.pool;
 
     // Create projection.
     create_echo_fixture_projection(pool)

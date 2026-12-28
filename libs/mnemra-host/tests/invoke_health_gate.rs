@@ -65,12 +65,12 @@ use rmcp::model::ErrorCode;
 use serde_json::json;
 use slice1_harness::slice1_echo_harness;
 
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 
 // Engine acquisition: acquisition-migrated onto the shared-engine fixture (T3
 // sub-run, R-0030/R-0029) — each test acquires the binary-wide shared engine
 // via `shared_engine::shared_engine()` and provisions its own fresh, isolated
-// database via `EmbeddedEngine::provision_test_database()` (which already
+// database via `FixtureHandle::provision_test_database()` (which already
 // runs the full schema-init sequence — no redundant `init()` call needed). No
 // per-file boot-serialization mutex needed — the fixture's own get-or-init
 // semantics guarantee exactly-once boot.
@@ -126,7 +126,7 @@ fn token_meta(token_str: &str) -> rmcp::model::RequestMetaObject {
 async fn degraded_supervisor_blocks_call_tool() {
     // R-0007-h: degraded epoch-tick supervisor must block call_tool.
     // GIVEN: a slice-1 harness with a valid admin token
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -261,7 +261,7 @@ async fn degraded_supervisor_blocks_call_tool() {
 async fn healthy_supervisor_allows_call_tool() {
     // R-0007-h: healthy epoch-tick supervisor must NOT block call_tool.
     // GIVEN: a slice-1 harness with a valid admin token (no fault injection)
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await

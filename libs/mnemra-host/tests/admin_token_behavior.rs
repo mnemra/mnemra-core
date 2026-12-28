@@ -31,7 +31,7 @@
 //! Acquisition-migrated onto the shared-engine fixture (T3 sub-run,
 //! R-0030/R-0029): each test acquires the binary-wide shared engine via
 //! `shared_engine::shared_engine()` and provisions its own fresh, isolated
-//! database via `EmbeddedEngine::provision_test_database()` — which runs the
+//! database via `FixtureHandle::provision_test_database()` — which runs the
 //! same schema-init sequence (migrations, `admin_tokens` table via migration
 //! 7, default workspace) that `init(&engine, "vector")` used to run. No
 //! per-file boot-serialization mutex needed — the fixture's own
@@ -58,7 +58,7 @@ use mnemra_host::auth::token::{
     TokenRow, check_token_file_mode, generate, hash, lookup_by_hash, rotate, write_token_file,
 };
 use mnemra_host::schema::init::DEFAULT_WORKSPACE_ID;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 use tempfile::tempdir;
 use uuid::Uuid;
 
@@ -169,13 +169,13 @@ async fn token_shape_entropy_n_calls_all_distinct() {
 #[tokio::test]
 async fn round_trip_via_db() {
     // R-0008-c: full round-trip through the real DB.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
     let workspace_id = DEFAULT_WORKSPACE_ID;
     let scopes = vec!["admin".to_owned()];
 
@@ -225,13 +225,13 @@ async fn round_trip_via_db() {
 #[tokio::test]
 async fn bogus_hash_lookup_returns_none() {
     // R-0008-f adversarial: a bogus hash must return Ok(None).
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
 
     // Generate a token that was NEVER inserted into the DB.
     let phantom_token = generate();
@@ -339,13 +339,13 @@ async fn file_mode_check_rejects_644() {
 #[tokio::test]
 async fn revocation_lookup_by_old_hash_returns_none() {
     // R-0008-f: old hash unreachable after rotate (no block-list, DELETE semantics).
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
     let workspace_id = DEFAULT_WORKSPACE_ID;
     let scopes = vec!["admin".to_owned()];
 
@@ -388,13 +388,13 @@ async fn revocation_lookup_by_old_hash_returns_none() {
 #[tokio::test]
 async fn rotation_new_token_is_live() {
     // R-0008-f adversarial: new token is live after rotate.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
     let workspace_id = DEFAULT_WORKSPACE_ID;
     let scopes = vec!["admin".to_owned()];
 
@@ -442,13 +442,13 @@ async fn rotation_new_token_is_live() {
 #[tokio::test]
 async fn rotation_event_token_id_matches_old_id() {
     // R-0008-g: rotation event carries the old token's id.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
     let workspace_id = DEFAULT_WORKSPACE_ID;
     let scopes = vec!["admin".to_owned()];
 
@@ -491,13 +491,13 @@ async fn rotation_event_token_id_matches_old_id() {
 #[tokio::test]
 async fn no_grace_period_after_rotation() {
     // R-0009-i: old hash unreachable IMMEDIATELY after rotate (no sleep, no grace period).
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
     let workspace_id = DEFAULT_WORKSPACE_ID;
     let scopes = vec!["admin".to_owned()];
 
@@ -550,13 +550,13 @@ async fn no_grace_period_after_rotation() {
 #[tokio::test]
 async fn rotation_preserves_scopes_no_escalation() {
     // Given: an old token created with read_observer scope (not admin).
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
     // Use a non-admin scope to make the escalation distinction observable.
     let old_scopes = vec!["read_observer".to_owned()];
 
@@ -614,13 +614,13 @@ async fn rotation_preserves_scopes_no_escalation() {
 #[tokio::test]
 async fn rotation_preserves_workspace_id() {
     // Given: an old token in a workspace DISTINCT from DEFAULT_WORKSPACE_ID.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
     let scopes = vec!["admin".to_owned()];
 
     // A deterministic non-default workspace UUID (UUID v5 of "tenant-b" in DNS namespace).
@@ -683,13 +683,13 @@ async fn rotation_preserves_workspace_id() {
 #[tokio::test]
 async fn token_row_exactly_six_fields() {
     // R-0008-h behavioral: exhaustive destructure of TokenRow — compile fails if a 7th field is added.
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
         .expect("provision_test_database should succeed");
 
-    let pool = &db.pool;
+    let pool = &*db.pool;
     let workspace_id = DEFAULT_WORKSPACE_ID;
     let scopes = vec!["admin".to_owned()];
 

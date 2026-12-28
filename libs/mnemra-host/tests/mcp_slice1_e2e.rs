@@ -55,7 +55,7 @@
 //! Acquisition-migrated onto the shared-engine fixture (T3 sub-run,
 //! R-0030/R-0029): each test acquires the binary-wide shared engine via
 //! `shared_engine::shared_engine()` and provisions its own fresh, isolated
-//! database via `EmbeddedEngine::provision_test_database()` (which already
+//! database via `FixtureHandle::provision_test_database()` (which already
 //! runs the full schema-init sequence — no redundant `init()` call needed).
 //! No per-file boot-serialization mutex needed — the fixture's own
 //! get-or-init semantics guarantee exactly-once boot.
@@ -69,9 +69,9 @@ mod shared_engine;
 mod slice1_harness;
 
 use mnemra_host::auth::token::{generate, hash};
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
 use rmcp::model::{CallToolRequestParams, ContentBlock, RequestMetaObject};
 use serde_json::json;
+use shared_engine::FixtureHandle;
 use slice1_harness::slice1_echo_harness;
 use uuid::Uuid;
 
@@ -141,7 +141,7 @@ fn extract_text_content(result: &rmcp::model::CallToolResult) -> Vec<&str> {
 #[tokio::test]
 async fn echo_create_returns_well_formed_ulid_and_get_round_trips() {
     // GIVEN: a slice-1 harness
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -262,7 +262,7 @@ async fn echo_create_returns_well_formed_ulid_and_get_round_trips() {
 #[tokio::test]
 async fn cross_workspace_get_returns_none() {
     // GIVEN: a slice-1 harness for workspace A
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -314,7 +314,7 @@ async fn cross_workspace_get_returns_none() {
     .bind(token_b_hash.as_bytes())
     .bind(workspace_b_id)
     .bind(vec!["admin".to_owned()])
-    .execute(&db.pool)
+    .execute(&*db.pool)
     .await
     .expect("INSERT workspace-B admin token failed");
 

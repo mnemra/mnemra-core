@@ -70,7 +70,7 @@
 //! Acquisition-migrated onto the shared-engine fixture (T4, R-0037/R-0030/
 //! R-0029): each test acquires the binary-wide shared engine via
 //! `shared_engine::shared_engine()` and provisions its own fresh, isolated
-//! database via `EmbeddedEngine::provision_test_database()` (which runs the
+//! database via `FixtureHandle::provision_test_database()` (which runs the
 //! same schema-init sequence the old per-file `init(&engine, "vector")` call
 //! did) — no per-file boot-serialization mutex needed. The fixture's own
 //! get-or-init semantics guarantee exactly-once boot; the per-file
@@ -83,7 +83,7 @@ mod shared_engine;
 use mnemra_host::auth::role::Role;
 use mnemra_host::auth::workspace_ctx::WorkspaceCtx;
 use mnemra_host::builtins;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 use uuid::Uuid;
 
 /// Construct an Admin `WorkspaceCtx` scoped to `workspace_id` for tests.
@@ -109,7 +109,7 @@ fn ctx_for(workspace_id: Uuid) -> WorkspaceCtx {
 /// (or a raw cross-tenant query) would leak B's row into A's view.
 #[tokio::test]
 async fn agents_list_by_workspace_excludes_other_workspace_rows() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -161,7 +161,7 @@ async fn agents_list_by_workspace_excludes_other_workspace_rows() {
 /// (e.g. a hard-coded constant) cannot pass.
 #[tokio::test]
 async fn agents_list_by_workspace_is_symmetric_isolation() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -210,7 +210,7 @@ async fn agents_list_by_workspace_is_symmetric_isolation() {
 /// only A.
 #[tokio::test]
 async fn agents_register_scopes_write_to_ctx_workspace() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -253,7 +253,7 @@ async fn agents_register_scopes_write_to_ctx_workspace() {
 /// THEN the result contains A's session and DOES NOT contain B's session.
 #[tokio::test]
 async fn sessions_list_active_excludes_other_workspace_rows() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -303,7 +303,7 @@ async fn sessions_list_active_excludes_other_workspace_rows() {
 ///   workspace B's active list.
 #[tokio::test]
 async fn sessions_open_scopes_write_to_ctx_workspace() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -355,7 +355,7 @@ async fn sessions_open_scopes_write_to_ctx_workspace() {
 /// the row in the wrong tenant.
 #[tokio::test]
 async fn projects_create_scopes_write_to_ctx_workspace() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -396,7 +396,7 @@ async fn projects_create_scopes_write_to_ctx_workspace() {
 /// A ctx-ignoring (or raw cross-tenant) query would leak B's row into A's view.
 #[tokio::test]
 async fn projects_list_by_workspace_excludes_other_workspace_rows() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -446,7 +446,7 @@ async fn projects_list_by_workspace_excludes_other_workspace_rows() {
 /// existence of A's project to a foreign tenant.
 #[tokio::test]
 async fn projects_exists_is_false_cross_tenant() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -498,7 +498,7 @@ async fn projects_exists_is_false_cross_tenant() {
 /// success, so a predicate-less signature swap fails here.
 #[tokio::test]
 async fn workspace_b_cannot_delete_workspace_a_project() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -573,7 +573,7 @@ async fn workspace_b_cannot_delete_workspace_a_project() {
 /// swap fails here.
 #[tokio::test]
 async fn workspace_b_cannot_close_workspace_a_session() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await

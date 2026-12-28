@@ -27,7 +27,7 @@
 //! Same shared-engine fixture as `tenancy_isolation.rs`: each test acquires
 //! the binary-wide shared engine via `shared_engine::shared_engine()` and
 //! provisions its own fresh, isolated database via
-//! `EmbeddedEngine::provision_test_database()`, which runs the same
+//! `FixtureHandle::provision_test_database()`, which runs the same
 //! schema-init sequence (and therefore the `actors` migration) that
 //! `schema::init::init()` runs. Migration idempotency itself is covered
 //! generically by `schema_init.rs::init_idempotent` (which re-runs the full
@@ -48,7 +48,7 @@ use mnemra_host::auth::role::Role;
 use mnemra_host::auth::workspace_ctx::WorkspaceCtx;
 use mnemra_host::builtins;
 use mnemra_host::builtins::actors::ActorType;
-use mnemra_host::storage::postgres::engine::EmbeddedEngine;
+use shared_engine::FixtureHandle;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -72,7 +72,7 @@ fn ctx_for(workspace_id: Uuid) -> WorkspaceCtx {
 /// accepts the in-set value, independent of any app-level guard.
 #[tokio::test]
 async fn actors_raw_write_with_valid_actor_type_succeeds() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -105,7 +105,7 @@ async fn actors_raw_write_with_valid_actor_type_succeeds() {
 /// enum in Rust code would let this succeed. It must not.
 #[tokio::test]
 async fn actors_raw_write_with_invalid_actor_type_is_rejected_by_check_constraint() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -147,7 +147,7 @@ async fn actors_raw_write_with_invalid_actor_type_is_rejected_by_check_constrain
 /// is visible in A's list and DOES NOT leak into workspace B's list.
 #[tokio::test]
 async fn actors_list_by_workspace_excludes_other_workspace_rows() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -192,7 +192,7 @@ async fn actors_list_by_workspace_excludes_other_workspace_rows() {
 /// hard-coded constant) cannot pass.
 #[tokio::test]
 async fn actors_list_by_workspace_is_symmetric_isolation() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -240,7 +240,7 @@ async fn actors_list_by_workspace_is_symmetric_isolation() {
 /// count against the database.
 #[tokio::test]
 async fn actors_resolve_or_create_same_name_same_workspace_is_idempotent() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -284,7 +284,7 @@ async fn actors_resolve_or_create_same_name_same_workspace_is_idempotent() {
 /// workspace resolve to distinct `actor_id`s.
 #[tokio::test]
 async fn actors_resolve_or_create_distinct_names_yield_distinct_ids() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -314,7 +314,7 @@ async fn actors_resolve_or_create_distinct_names_yield_distinct_ids() {
 /// global.
 #[tokio::test]
 async fn actors_resolve_or_create_same_name_different_workspace_yields_distinct_ids() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -349,7 +349,7 @@ async fn actors_resolve_or_create_same_name_different_workspace_yields_distinct_
 /// would silently break an identity-relevant invariant with a green suite.
 #[tokio::test]
 async fn actors_resolve_or_create_does_not_overwrite_existing_actor_type() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -412,7 +412,7 @@ async fn actors_resolve_or_create_does_not_overwrite_existing_actor_type() {
 /// production).
 #[tokio::test]
 async fn actors_resolve_or_create_in_txn_is_idempotent_on_borrowed_conn() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
@@ -466,7 +466,7 @@ async fn actors_resolve_or_create_in_txn_is_idempotent_on_borrowed_conn() {
 /// body's single COMMIT — or share its rollback).
 #[tokio::test]
 async fn actors_resolve_or_create_in_txn_caller_controls_commit() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await

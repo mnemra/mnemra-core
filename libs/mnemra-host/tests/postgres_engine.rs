@@ -63,7 +63,7 @@ use uuid::Uuid;
 /// version.
 #[tokio::test]
 async fn app_role_is_not_superuser_and_not_bypassrls() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await.embedded();
 
     // Query pg_roles for the current user's privilege flags.
     let row = await_bound::bounded(
@@ -260,7 +260,7 @@ fn hash_pin_missing_kind_for_known_platform_returns_structured_error() {
 /// below are byte-identical to the pre-migration version.
 #[tokio::test]
 async fn pgvector_extension_is_available_and_creates_successfully() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await.embedded();
 
     // ensure_pgvector calls CREATE EXTENSION IF NOT EXISTS vector (as superuser)
     // and returns a structured ExtensionError on failure.
@@ -326,7 +326,7 @@ async fn shared_engine_concurrent_acquisition_boots_exactly_once() {
         shared_engine::shared_engine(),
     );
 
-    // Then: both observe the SAME `&'static EmbeddedEngine` instance...
+    // Then: both observe the SAME fixture handle...
     assert!(
         std::ptr::eq(engine_a, engine_b),
         "concurrent shared_engine() callers must observe the same engine instance"
@@ -377,7 +377,7 @@ async fn shared_engine_second_sequential_call_reuses_and_boot_count_stays_one() 
 /// constraint, ample for a distinctly-named marker row.
 #[tokio::test]
 async fn provisioned_databases_are_isolated_from_each_other() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await.embedded();
 
     // Given: two tests' worth of fixture-provisioned databases...
     let db_a = await_bound::bounded("isolated: provision db A", engine.provision_test_database())
@@ -433,7 +433,7 @@ async fn provisioned_databases_are_isolated_from_each_other() {
 /// pairwise-distinct database names.
 #[tokio::test]
 async fn provisioned_databases_are_pairwise_distinct_across_n_provisions() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await.embedded();
 
     let mut names: HashSet<String> = HashSet::new();
     for _ in 0..3 {
@@ -461,7 +461,7 @@ async fn provisioned_databases_are_pairwise_distinct_across_n_provisions() {
 /// sketch §2 step 3), queried through the provisioned database's own pool.
 #[tokio::test]
 async fn provisioned_database_has_vector_extension_available() {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await.embedded();
 
     let db = await_bound::bounded(
         "vector-available: provision_test_database",

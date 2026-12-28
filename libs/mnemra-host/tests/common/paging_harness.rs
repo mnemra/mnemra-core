@@ -29,7 +29,7 @@
 //! R-0030/R-0029 — completes the 15-site set): [`setup_in_workspace`] acquires
 //! the binary-wide shared engine via `shared_engine::shared_engine()` and
 //! provisions its own fresh, isolated database via
-//! `EmbeddedEngine::provision_test_database()` (which already runs the full
+//! `FixtureHandle::provision_test_database()` (which already runs the full
 //! schema-init sequence — no redundant `init()` call needed). No per-file
 //! boot-serialization mutex needed — the fixture's own get-or-init semantics
 //! guarantee exactly-once boot.
@@ -49,10 +49,10 @@ use mnemra_host::mcp::server::{ECHO_PLUGIN_NAME, MnemraMcpServer};
 use mnemra_host::plugin::pool::PluginPool;
 use mnemra_host::plugin::runtime::PluginRuntime;
 use mnemra_host::signing::root_material::ROOT;
-use mnemra_host::storage::postgres::engine::{EmbeddedEngine, TestDatabase};
 use rmcp::model::{CallToolRequestParams, CallToolResult, RequestMetaObject};
 use rmcp::service::{RoleClient, RunningService, serve_client, serve_server};
 use serde_json::{Value, json};
+use shared_engine::{FixtureDatabase, FixtureHandle};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::duplex;
@@ -121,7 +121,7 @@ pub fn echo_plugin_pool() -> Arc<PluginPool> {
 /// MCP server over an in-process duplex transport, an rmcp client, and one seeded
 /// admin token + its workspace.
 pub struct Setup {
-    pub db: TestDatabase,
+    pub db: FixtureDatabase,
     pub client: RunningService<RoleClient, ()>,
     pub server_handle: tokio::task::JoinHandle<()>,
     pub token: AdminToken,
@@ -145,7 +145,7 @@ impl Setup {
 /// and connect a client. `workspace_id` lets tenant-isolation tests pick an
 /// explicit workspace.
 pub async fn setup_in_workspace(workspace_id: Uuid) -> Setup {
-    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let engine: &'static FixtureHandle = shared_engine::shared_engine().await;
     let db = engine
         .provision_test_database()
         .await
