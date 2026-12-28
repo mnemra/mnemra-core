@@ -153,6 +153,13 @@ PG_TEST_FLAGS := "--test actors_entity --test admin_token --test admin_token_beh
 # it in both places.
 NONPG_TEST_FLAGS := "--test abi_contract --test build_gate --test ci_reap_baseline --test component_async_rejected --test content_hash_binding --test coordination_message_types --test health_listener --test host_fn_allowlist_enforcement --test lint_engine_construction --test lint_workspace_clause --test llm_key_allowlist --test manifest_load --test mcp_feature_guard --test no_test_seams --test permissions --test plugin_output_validation --test resource_limits --test signing_chain --test startup_run_ordering --test storage_contract --test workspace_ctx"
 
+# Library tests verify-test holds by name (R-0120-c (8)): each must appear in the
+# --lib run as passed, so a test deleted, renamed, ignored or filtered away turns
+# the gate red. The R-0117-a and R-0117-b decision tests, the keys,
+# reconciliation and coverage-major fixture tests, the readiness status property
+# test and the test that `not_applicable` needs an empty RLS manifest.
+PINNED_LIB_TESTS := "instance_check::tests::r0117a_a_server_at_its_keys_floor_is_met instance_check::tests::r0117a_a_server_one_below_its_floor_is_unmet_with_that_floor instance_check::tests::r0117a_a_major_that_is_not_a_key_lists_every_key_ascending_with_no_floor instance_check::tests::r0117a_each_key_is_judged_against_its_own_floor instance_check::tests::r0117a_raising_a_floor_in_the_table_alone_flips_a_fixed_record instance_check::tests::r0117a_a_denied_version_read_is_unverifiable instance_check::tests::r0117b_a_version_at_the_floor_is_met instance_check::tests::r0117b_a_version_below_the_floor_is_unsupported instance_check::tests::r0117b_versions_compare_numerically_not_as_strings instance_check::tests::r0117b_raising_the_floor_alone_flips_a_fixed_record instance_check::tests::r0117b_a_version_that_is_not_three_integers_is_unverifiable instance_check::tests::r0117b_a_missing_extension_names_the_operators_step instance_check::tests::r0117b_a_denied_extension_read_is_unverifiable instance_check::tests::keys_command_writes_every_key_with_its_floor_in_ascending_order instance_check::tests::keys_command_over_an_empty_table_is_table_keys_unavailable instance_check::tests::reconcile_passes_with_both_reports_for_every_key instance_check::tests::reconcile_with_absent_or_empty_keys_output_is_table_keys_unavailable instance_check::tests::reconcile_with_unparseable_keys_output_is_table_keys_unavailable instance_check::tests::reconcile_names_the_key_with_no_chain_report instance_check::tests::reconcile_names_the_key_with_no_fresh_machine_report instance_check::tests::reconcile_refuses_a_report_whose_major_is_not_a_key instance_check::tests::reconcile_refuses_two_reports_of_one_kind_for_one_major instance_check::tests::reconcile_with_no_report_at_all_says_so_and_names_every_gap instance_check::tests::reconcile_reads_the_servers_version_and_never_the_reference_tag instance_check::tests::coverage_on_the_highest_key_passes instance_check::tests::coverage_below_the_highest_of_two_keys_is_not_highest instance_check::tests::coverage_without_usable_keys_is_table_keys_unavailable instance_check::tests::reconcile_failure_names_are_the_spec_names instance_check::tests::status_is_200_iff_clauses_hold_and_fresh_and_gate_open_and_no_owner_credential instance_check::tests::not_applicable_never_co_occurs_with_a_non_empty_manifest"
+
 # Verify: compile-check (type-level correctness)
 verify-type:
     #!/usr/bin/env bash
@@ -235,10 +242,34 @@ verify-test: plugin
     export CARGO_INCREMENTAL=0   # gate recipes only (#4107): no incremental state in the gate tree
     if cargo test -p mnemra-host {{PG_TEST_FLAGS}} -- --test-threads 1 2>&1 \
         && cargo test -p mnemra-host {{NONPG_TEST_FLAGS}} 2>&1 \
-        && cargo test -p mnemra-host --lib 2>&1 \
         && cargo test --workspace --exclude mnemra-host 2>&1; then
         :
     else
+        echo "GATE test FAIL"
+        exit 1
+    fi
+    # Library tests, captured so that each pinned name can be looked up
+    # (PINNED_LIB_TESTS). stderr is left out of the capture: a line written there
+    # by a test's child process could split a result line.
+    set +e
+    lib_output="$(cargo test -p mnemra-host --lib)"
+    lib_code=$?
+    set -e
+    echo "$lib_output"
+    if [[ "$lib_code" -ne 0 ]]; then
+        echo "GATE test FAIL"
+        exit 1
+    fi
+    pinned_count=0
+    pinned_missing=0
+    for name in {{PINNED_LIB_TESTS}}; do
+        pinned_count=$((pinned_count + 1))
+        if ! grep -qxF "test $name ... ok" <<< "$lib_output"; then
+            echo "pinned library test did not run as passed: $name"
+            pinned_missing=1
+        fi
+    done
+    if [[ "$pinned_count" -eq 0 || "$pinned_missing" -ne 0 ]]; then
         echo "GATE test FAIL"
         exit 1
     fi
