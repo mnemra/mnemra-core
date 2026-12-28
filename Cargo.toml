@@ -5,6 +5,7 @@ members = [
     "cmd/mnemra",
     "cmd/sign-ceremony",
     "plugins/mnemra-echo",
+    "libs/webpki-roots-empty",
 ]
 default-members = [
     "cmd/mnemra",
@@ -31,6 +32,13 @@ rmcp = { version = "3.9", features = ["server", "transport-io"], default-feature
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 wit-bindgen = "0.57"
+
+# #4161 T2a: `sqlx`'s rustls features fill the trust store from `webpki-roots`
+# (the Mozilla roots, CDLA-Permissive-2.0) before they add `sslrootcert`. This
+# replaces that crate with an empty one, so the operator's CA is the only trust
+# anchor. Exit: a `sqlx` release with a no-roots TLS feature.
+[patch.crates-io]
+webpki-roots = { path = "libs/webpki-roots-empty" }
 
 [profile.release]
 opt-level = 3

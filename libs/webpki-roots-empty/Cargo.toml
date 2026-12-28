@@ -1,0 +1,23 @@
+# A local stand-in for the crates.io `webpki-roots` crate, with no roots in it
+# (#4161 T2a). The workspace manifest points `sqlx` at it through
+# [patch.crates-io].
+#
+# The package and library names must stay `webpki-roots` and `webpki_roots`, or
+# the patch does not apply. The version has only to satisfy sqlx-core's
+# requirement (`1`) and stay outside RUSTSEC-2026-0381. If the patch stops
+# applying, the published crate resolves and `verify-advisories` goes red on its
+# licence, which deny.toml does not allow.
+[package]
+name = "webpki-roots"
+version = "1.0.999"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "An empty public-root store: the database driver trusts only the CA the operator names"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustls-pki-types = { version = "1.8", default-features = false }

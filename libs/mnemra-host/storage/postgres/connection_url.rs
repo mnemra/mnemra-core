@@ -21,6 +21,8 @@ use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
+mod open;
+
 const APPLICATION_NAME: &str = "mnemra-host";
 const DEFAULT_PORT: u16 = 5432;
 const HARNESS_DATABASE: &str = "postgres";
