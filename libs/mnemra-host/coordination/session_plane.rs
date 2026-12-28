@@ -434,9 +434,9 @@ type LiveAttachmentFork = (Uuid, Option<Uuid>, DateTime<Utc>, DateTime<Utc>);
 ///      successor, emit `attachment_succession` — NO new `registration` (the
 ///      actor pre-exists; the fork happens BEFORE fresh-attach
 ///      registration-staging). R-0064-d.
-///    - **Live and NOT expired, SAME session** → RENEW in place: extend the
-///      existing lease's `expires_at` from the store clock (same lease id, no
-///      new row, no succession audit). R-0064-e / plan TTL renew-on-activity.
+///    - **Live and NOT expired, SAME session** → commit with no transition;
+///      `run_write` renews the lease in place (same lease id, no new row, no
+///      succession audit). R-0064-d/-e.
 ///    - **Live and NOT expired, DIFFERENT session** → refuse
 ///      `actor_live_attached` — succession may not fire before expiry (the TB-3
 ///      impersonation-window guard). R-0064-c/-d.
@@ -544,16 +544,9 @@ async fn attach_body(
         }
         // Prior attachment is still LIVE (not expired).
         if prior_session == Some(session_id) {
-            // (4b) RENEW in place — a same-session re-poll before expiry. Extend
-            // the existing lease's expiry from the store clock: same lease id, no
-            // new row, no succession audit (R-0064-e / plan TTL renew).
-            let renewed_expires = store_now + chrono::TimeDelta::seconds(duration_secs);
-            sqlx::query("UPDATE leases SET expires_at = $1 WHERE id = $2")
-                .bind(renewed_expires)
-                .bind(prior_lease_id)
-                .execute(tx.conn())
-                .await
-                .map_err(|e| StorageFailure(Box::new(e)))?;
+            // (4b) Same-session re-poll before expiry: nothing to transition.
+            // The commit renews this lease in place, like every successful
+            // operation (`run_write`, R-0064-d/-e).
             return Ok(WriteResult::Commit(actor.id));
         }
         // (4c) A DIFFERENT session while the attachment is LIVE → refuse

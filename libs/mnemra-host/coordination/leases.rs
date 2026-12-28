@@ -8,10 +8,9 @@
 //! ([`resolve_acting_actor`], the `not_attached` gate — R-0064-e, never
 //! runtime-exercised before that slice) and the `acquire` action body
 //! (R-0065-a/-b/-c/-d, R-0067). b2 adds [`list`] (R-0073-a, R-0067-c,
-//! R-0075-a) — a READ action, resolved via
-//! [`crate::coordination::write_path::PgCoordinationStore::resolve_acting_actor_for_read`]
-//! rather than [`resolve_acting_actor`] (list opens no `run_write`
-//! transaction; see [`list`]'s own doc). c adds [`renew`] and [`release`]
+//! R-0075-a) — a READ action, run through
+//! [`crate::coordination::write_path::PgCoordinationStore::run_read`] (see
+//! [`list`]'s own doc). c adds [`renew`] and [`release`]
 //! (R-0065-d, R-0067-c) — both writes, sharing the
 //! [`resolve_and_check_lease`] prelude (attachment → lease lookup →
 //! reserved-family → liveness → holder-only) before diverging into their own
@@ -42,8 +41,7 @@ use crate::coordination::session_plane::{
     coordination_unavailable, refusal_result, refusal_result_with_detail,
 };
 use crate::coordination::write_path::{
-    CoordinationTxn, LiveLeaseRow, PgCoordinationStore, Refusal, StorageFailure, Unavailable,
-    WriteResult, log_read_outcome,
+    CoordinationTxn, LiveLeaseRow, PgCoordinationStore, Refusal, StorageFailure, WriteResult,
 };
 use crate::coordination::{LEASE_DEFAULT_DURATION, LEASE_MAX_DURATION};
 
@@ -72,6 +70,9 @@ async fn resolve_acting_actor(
     session_id: Uuid,
 ) -> Result<Result<(Uuid, String), Refusal>, StorageFailure> {
     let workspace_id = tx.workspace_id();
+    // A transaction that waited on the session lock reads a clock from before
+    // the wait, and can see a lapsed attachment beside its replacement: the
+    // newest one acts.
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT l.holder_actor_id, a.name
            FROM leases l
@@ -82,7 +83,8 @@ async fn resolve_acting_actor(
             AND l.session_id = $2
             AND l.resource LIKE 'actor:%'
             AND l.terminal_state IS NULL
-            AND l.expires_at > now()",
+            AND l.expires_at > now()
+          ORDER BY l.acquired_at DESC",
     )
     .bind(workspace_id)
     .bind(session_id)
@@ -341,27 +343,18 @@ fn acquire_response(lease: &AcquiredLease) -> CallToolResult {
 /// argument-parsing boundary, mirroring [`acquire`]'s `duration_seconds`
 /// convention).
 ///
-/// # Why this is a READ, not a `run_write` body (cross-dispatch item 3)
+/// # Why `run_read`
 ///
-/// `list` performs no state transition — no row is written, no audit is
-/// staged — so it does not open a [`PgCoordinationStore::run_write`]
-/// transaction the way [`acquire`] does. Attachment resolution instead runs
-/// against a short-lived pool read
-/// ([`PgCoordinationStore::resolve_acting_actor_for_read`]), and the lease
-/// read against [`PgCoordinationStore::list_leases`] — both direct pool
-/// reads, mirroring the existing read/write split
-/// [`crate::coordination::session_plane::poll_bind`] already establishes
-/// for its own post-commit `live_leases_for_workspace` read.
+/// `list` writes no lease and stages no audit, but it is a coordination
+/// operation, so its success renews the caller's attachment (R-0064-d) in the
+/// same transaction that read it.
 ///
 /// # Op-log (R-0075-a, Q2 decision)
 ///
-/// Every outcome below — success, `not_attached`, `reserved_family` — emits
-/// one op-log entry via [`log_read_outcome`] (the `run_write`-free sibling
-/// of [`crate::coordination::write_path::PgCoordinationStore::run_write`]'s
-/// own emission), carrying `op = CoordinationOp::ClaimList` and, once
-/// resolved, the acting actor (R-0075-a attribution). `not_attached` never
-/// resolves an actor, so its entry honestly carries `actor_id = None` —
-/// the same convention [`acquire_body`]'s pre-resolution refusals follow.
+/// Every outcome emits one op-log entry as a read, carrying
+/// `op = CoordinationOp::ClaimList` and, once resolved, the acting actor.
+/// `not_attached` never resolves an actor, so its entry carries
+/// `actor_id = None`.
 pub(crate) async fn list(
     store: &PgCoordinationStore,
     ctx: &WorkspaceCtx,
@@ -369,98 +362,59 @@ pub(crate) async fn list(
     resource_prefix: Option<&str>,
 ) -> Result<CallToolResult, ErrorData> {
     let session_id = ctx.token_id;
+    let family_owned = family.map(str::to_owned);
+    let resource_prefix_owned = resource_prefix.map(str::to_owned);
 
-    // (1) Resolve the caller's live attachment on a READ path (R-0064-e) —
-    // never through `run_write` (see this fn's doc, cross-dispatch item 3).
-    let (actor_id, _role_instance) =
-        match store.resolve_acting_actor_for_read(ctx, session_id).await {
-            Ok(Ok(actor)) => actor,
-            Ok(Err(refusal)) => {
-                let response = refusal_result(&refusal);
-                let log_result: Result<WriteResult<()>, Unavailable> =
-                    Ok(WriteResult::Refuse(refusal));
-                log_read_outcome(
-                    CoordinationOp::ClaimList,
-                    ctx.workspace_id(),
-                    ctx.token_id,
-                    None,
-                    &log_result,
-                );
-                return Ok(response);
-            }
-            // Fail-closed (R-0074-a): a read that could not be verified surfaces
-            // as a structured stop, never an empty success or an empty list.
-            // Op-logged too (R-0075-a: refusals SHALL be logged, extended here
-            // to the read-side unavailable case — b2 review M-1): no actor was
-            // ever resolved at this point, so the entry honestly carries
-            // `actor_id = None`, mirroring `run_write`'s own pre-`begin`
-            // unavailable attribution.
-            Err(unavailable) => {
-                let log_result: Result<WriteResult<()>, Unavailable> = Err(unavailable);
-                log_read_outcome(
-                    CoordinationOp::ClaimList,
-                    ctx.workspace_id(),
-                    ctx.token_id,
-                    None,
-                    &log_result,
-                );
-                return Err(coordination_unavailable());
-            }
-        };
-
-    // (2) Reserved-family bar on the filter itself (R-0067-c): `family ==
-    // "actor"` is refused before any lease read runs — distinct from
-    // `invalid_resource` (a malformed/out-of-family value; `list` never
-    // rejects an unrecognized-but-non-reserved family, see
-    // `PgCoordinationStore::list_leases`'s doc for the dogfooder-default
-    // rationale). Every read path below ALSO excludes `actor:` rows
-    // unconditionally, so this is a request-side refusal on top of a
-    // structural backstop, not the only exclusion mechanism.
-    if family == Some("actor") {
-        let log_result: Result<WriteResult<()>, Unavailable> =
-            Ok(WriteResult::Refuse(Refusal::ReservedFamily));
-        log_read_outcome(
+    let read = store
+        .run_read(
+            ctx,
             CoordinationOp::ClaimList,
-            ctx.workspace_id(),
-            ctx.token_id,
-            Some(actor_id),
-            &log_result,
-        );
-        return Ok(refusal_result(&Refusal::ReservedFamily));
+            move |tx: &mut CoordinationTxn| {
+                Box::pin(async move {
+                    list_body(
+                        tx,
+                        session_id,
+                        family_owned.as_deref(),
+                        resource_prefix_owned.as_deref(),
+                    )
+                    .await
+                })
+            },
+        )
+        .await;
+
+    match read {
+        Ok(WriteResult::Commit(leases)) => Ok(list_response(&leases)),
+        Ok(WriteResult::Refuse(refusal)) => Ok(refusal_result(&refusal)),
+        // Fail-closed (R-0074-a): never an empty list.
+        Err(_unavailable) => Err(coordination_unavailable()),
+    }
+}
+
+/// The `list` read, run inside the `run_read` transaction.
+async fn list_body(
+    tx: &mut CoordinationTxn,
+    session_id: Uuid,
+    family: Option<&str>,
+    resource_prefix: Option<&str>,
+) -> Result<WriteResult<Vec<LiveLeaseRow>>, StorageFailure> {
+    // (1) Every `claim` action requires a live attachment first (R-0064-e).
+    if let Err(refusal) = resolve_acting_actor(tx, session_id).await? {
+        return Ok(WriteResult::Refuse(refusal));
+    }
+
+    // (2) Reserved-family bar on the filter itself (R-0067-c), before any
+    // lease read. An unrecognized non-reserved family is not refused (see
+    // `PgCoordinationStore::list_leases`); the reader also excludes `actor:`
+    // rows unconditionally.
+    if family == Some("actor") {
+        return Ok(WriteResult::Refuse(Refusal::ReservedFamily));
     }
 
     // (3) The filtered, workspace-visible, actor-excluded live leases
-    // (R-0073-a/R-0067-c). A storage failure here is fail-closed AND
-    // op-logged (R-0075-a — b2 review M-1: this path previously discarded
-    // the store error and emitted no op-log entry at all, unlike the write
-    // path's own `run_write`, which always logs an `unavailable` outcome on
-    // storage failure). The acting actor is already resolved by this point
-    // (step 1), so the entry carries real attribution.
-    let leases = match store.list_leases(ctx, family, resource_prefix).await {
-        Ok(leases) => leases,
-        Err(unavailable) => {
-            let log_result: Result<WriteResult<()>, Unavailable> = Err(unavailable);
-            log_read_outcome(
-                CoordinationOp::ClaimList,
-                ctx.workspace_id(),
-                ctx.token_id,
-                Some(actor_id),
-                &log_result,
-            );
-            return Err(coordination_unavailable());
-        }
-    };
-
-    let log_result: Result<WriteResult<()>, Unavailable> = Ok(WriteResult::Commit(()));
-    log_read_outcome(
-        CoordinationOp::ClaimList,
-        ctx.workspace_id(),
-        ctx.token_id,
-        Some(actor_id),
-        &log_result,
-    );
-
-    Ok(list_response(&leases))
+    // (R-0073-a/R-0067-c).
+    let leases = PgCoordinationStore::list_leases(tx, family, resource_prefix).await?;
+    Ok(WriteResult::Commit(leases))
 }
 
 /// Render a `list` result as the §API Contract response: `{ leases: [

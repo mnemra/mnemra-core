@@ -79,6 +79,9 @@ async fn resolve_acting_actor(
     session_id: Uuid,
 ) -> Result<Result<(Uuid, String), Refusal>, StorageFailure> {
     let workspace_id = tx.workspace_id();
+    // A transaction that waited on the session lock reads a clock from before
+    // the wait, and can see a lapsed attachment beside its replacement: the
+    // newest one acts.
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT l.holder_actor_id, a.name
            FROM leases l
@@ -89,7 +92,8 @@ async fn resolve_acting_actor(
             AND l.session_id = $2
             AND l.resource LIKE 'actor:%'
             AND l.terminal_state IS NULL
-            AND l.expires_at > now()",
+            AND l.expires_at > now()
+          ORDER BY l.acquired_at DESC",
     )
     .bind(workspace_id)
     .bind(session_id)

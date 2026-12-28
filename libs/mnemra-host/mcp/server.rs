@@ -140,10 +140,11 @@ impl MnemraMcpServer {
     /// TTL). `MnemraMcpServer::new` seeds the §Numeric-calibrations defaults for
     /// the test constructors; `run_with` threads the deployment/config values
     /// here. Rebuilds the coordination store so the (possibly overridden) write
-    /// timeout is applied.
+    /// timeout and attachment TTL are applied.
     pub fn with_coordination_config(mut self, config: CoordinationConfig) -> Self {
         self.coordination_store =
-            PgCoordinationStore::new(Arc::new(self.pool.clone()), config.write_timeout);
+            PgCoordinationStore::new(Arc::new(self.pool.clone()), config.write_timeout)
+                .with_attachment_ttl(config.attachment_ttl);
         self.coordination_config = config;
         self
     }

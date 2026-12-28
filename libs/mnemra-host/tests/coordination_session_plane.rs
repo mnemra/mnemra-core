@@ -55,7 +55,10 @@ mod shared_engine;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mnemra_host::coordination::CoordinationConfig;
+use mnemra_host::auth::role::Role;
+use mnemra_host::auth::workspace_ctx::WorkspaceCtx;
+use mnemra_host::coordination::write_path::{PgCoordinationStore, Unavailable, WriteResult};
+use mnemra_host::coordination::{CoordinationConfig, CoordinationOp};
 use mnemra_host::mcp::server::MnemraMcpServer;
 use mnemra_host::plugin::pool::PluginPool;
 use mnemra_host::storage::postgres::engine::EmbeddedEngine;
@@ -1912,4 +1915,953 @@ async fn message_schema_carries_no_per_request_attachment_ttl_override() {
     }
 
     server.abort();
+}
+
+// ===========================================================================
+// R-0064-d — every successful operation renews the attached session (#5145)
+// ===========================================================================
+//
+// "the attachment carries an expiry, renewed implicitly by every successful
+// coordination operation of the attached session and by `poll`."
+//
+// Expiry is set up by writing the attachment's `expires_at` (a near, far or
+// past instant on the store clock), not by waiting for the TTL. The
+// concurrency scenarios do wait: they poll for a blocked backend.
+
+/// The configured attachment TTL, deliberately NOT the 600 s default, so a
+/// renewal that ignores the configured value is caught.
+const RENEWAL_TTL_SECS: f64 = 1200.0;
+
+/// Two attached sessions, `a` (the actor under test) and `b` (the bystander).
+struct Renewal {
+    pool: sqlx::PgPool,
+    ws: Uuid,
+    server: tokio::task::JoinHandle<()>,
+    client: RunningService<RoleClient, ()>,
+    token_a: AdminToken,
+    token_b: AdminToken,
+    role_a: String,
+    actor_a: Uuid,
+    actor_b: Uuid,
+}
+
+impl Renewal {
+    async fn start() -> Self {
+        let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+        let db = engine
+            .provision_test_database()
+            .await
+            .expect("provision_test_database should succeed");
+        let pool = db.pool.clone();
+        let ws = Uuid::new_v4();
+        let token_a = seed_admin_token(&pool, ws).await;
+        let token_b = seed_admin_token(&pool, ws).await;
+        let (server, client) =
+            coordination_server_with_ttl(&pool, Duration::from_secs(RENEWAL_TTL_SECS as u64)).await;
+        let role_a = format!("lane-a-{}", Uuid::new_v4());
+        let role_b = format!("lane-b-{}", Uuid::new_v4());
+        for (token, role) in [(&token_a, &role_a), (&token_b, &role_b)] {
+            client
+                .call_tool(poll_params(token.as_str(), role))
+                .await
+                .expect("precondition: bind poll");
+        }
+        let actor_a = actor_id_by_name(&pool, ws, &role_a).await.expect("a");
+        let actor_b = actor_id_by_name(&pool, ws, &role_b).await.expect("b");
+        Self {
+            pool,
+            ws,
+            server,
+            client,
+            token_a,
+            token_b,
+            role_a,
+            actor_a,
+            actor_b,
+        }
+    }
+
+    /// Call `tool` with `args` under `token`, returning the structured body.
+    async fn call(&self, token: &AdminToken, tool: &str, args: serde_json::Value) -> String {
+        let mut params = CallToolRequestParams::new(tool.to_owned());
+        params.meta = Some(token_meta(token.as_str()));
+        params.arguments = args.as_object().cloned();
+        match self.client.call_tool(params).await {
+            Ok(r) => serde_json::to_string(&r.structured_content).expect("serialize"),
+            Err(e) => format!("protocol-error: {e:?}"),
+        }
+    }
+
+    /// A call that must succeed; returns its structured body.
+    async fn ok(
+        &self,
+        token: &AdminToken,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> serde_json::Value {
+        let body = self.call(token, tool, args.clone()).await;
+        assert!(
+            !body.starts_with("protocol-error") && !body.contains("\"refused\":true"),
+            "{tool} {args} must succeed, got {body}"
+        );
+        serde_json::from_str(&body).expect("structured body is JSON")
+    }
+
+    /// Set `actor`'s live attachment to expire `secs` from the store's now.
+    async fn set_expiry(&self, actor: Uuid, secs: i32) {
+        let done = sqlx::query(
+            "UPDATE leases SET expires_at = now() + $1 * interval '1 second'
+              WHERE workspace_id = $2 AND holder_actor_id = $3
+                AND resource LIKE 'actor:%' AND terminal_state IS NULL",
+        )
+        .bind(secs)
+        .bind(self.ws)
+        .bind(actor)
+        .execute(&self.pool)
+        .await
+        .expect("set attachment expiry");
+        assert_eq!(done.rows_affected(), 1, "one live attachment to set");
+    }
+
+    async fn expiry(&self, actor: Uuid) -> f64 {
+        live_attachment_lease(&self.pool, self.ws, actor)
+            .await
+            .expect("live attachment")
+            .2
+    }
+
+    async fn store_now(&self) -> f64 {
+        let (now,): (f64,) = sqlx::query_as("SELECT EXTRACT(EPOCH FROM clock_timestamp())::float8")
+            .fetch_one(&self.pool)
+            .await
+            .expect("store clock");
+        now
+    }
+
+    /// Acquire `resource` under `token`, returning the lease id.
+    async fn acquire(&self, token: &AdminToken, resource: &str) -> String {
+        let body = self
+            .ok(
+                token,
+                "claim",
+                json!({"action": "acquire", "resource": resource}),
+            )
+            .await;
+        body["lease_id"].as_str().expect("lease_id").to_owned()
+    }
+
+    /// `b` sends `a` a message; returns its id (still `sent`).
+    async fn message_to_a(&self) -> String {
+        let body = self
+            .ok(&self.token_b, "message", send_args(&self.role_a))
+            .await;
+        body["message_id"].as_str().expect("message_id").to_owned()
+    }
+
+    /// Set `a`'s attachment near expiry, run one operation that must succeed,
+    /// and report whether `a` was renewed to the configured TTL and `b` left
+    /// exactly as it was.
+    async fn observe_renewal(
+        &self,
+        label: &str,
+        tool: &str,
+        args: serde_json::Value,
+        failures: &mut Vec<String>,
+    ) {
+        self.set_expiry(self.actor_a, 30).await;
+        let b_before = self.expiry(self.actor_b).await;
+        let before = self.store_now().await;
+        self.ok(&self.token_a, tool, args).await;
+        let after = self.store_now().await;
+        let got = self.expiry(self.actor_a).await;
+        if got < before + RENEWAL_TTL_SECS - 1.0 || got > after + RENEWAL_TTL_SECS + 1.0 {
+            failures.push(format!(
+                "{label}: not renewed to now + TTL (expires {:.0} s after the call)",
+                got - after
+            ));
+        }
+        if self.expiry(self.actor_b).await != b_before {
+            failures.push(format!("{label}: another session's attachment changed"));
+        }
+    }
+}
+
+async fn message_count(pool: &sqlx::PgPool, ws: Uuid) -> i64 {
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM messages WHERE workspace_id = $1")
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+        .expect("count messages");
+    n
+}
+
+/// Live (non-terminal AND unexpired) attachments held by `session`.
+async fn live_attachments_of_session(pool: &sqlx::PgPool, ws: Uuid, session: Uuid) -> i64 {
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM leases
+          WHERE workspace_id = $1 AND session_id = $2 AND resource LIKE 'actor:%'
+            AND terminal_state IS NULL AND expires_at > now()",
+    )
+    .bind(ws)
+    .bind(session)
+    .fetch_one(pool)
+    .await
+    .expect("count session attachments");
+    n
+}
+
+fn send_args(to: &str) -> serde_json::Value {
+    json!({
+        "action": "send",
+        "to_role_instance": to,
+        "type": "handoff",
+        "schema_version": 1,
+        "payload": {"subject": "renewal"},
+    })
+}
+
+/// R-0064-d: every successful operation of the attached session, and `poll`,
+/// renews that session's attachment and nobody else's.
+#[tokio::test]
+async fn every_successful_operation_renews_only_the_acting_sessions_attachment() {
+    let w = Renewal::start().await;
+    let mut failures = Vec::new();
+
+    w.observe_renewal(
+        "message poll",
+        "message",
+        json!({"action": "poll", "role_instance": w.role_a}),
+        &mut failures,
+    )
+    .await;
+
+    let to = format!("addressee-{}", Uuid::new_v4());
+    w.observe_renewal("message send", "message", send_args(&to), &mut failures)
+        .await;
+
+    let message = w.message_to_a().await;
+    w.ok(
+        &w.token_a,
+        "message",
+        json!({"action": "poll", "role_instance": w.role_a}),
+    )
+    .await;
+    w.observe_renewal(
+        "message ack",
+        "message",
+        json!({"action": "ack", "message_id": message}),
+        &mut failures,
+    )
+    .await;
+    w.observe_renewal(
+        "message disposition",
+        "message",
+        json!({"action": "disposition", "message_id": message, "disposition": "completed"}),
+        &mut failures,
+    )
+    .await;
+
+    w.observe_renewal(
+        "claim acquire",
+        "claim",
+        json!({"action": "acquire", "resource": "repo-lane:renewal/acquire"}),
+        &mut failures,
+    )
+    .await;
+    w.observe_renewal(
+        "claim list",
+        "claim",
+        json!({"action": "list"}),
+        &mut failures,
+    )
+    .await;
+
+    let held = w.acquire(&w.token_a, "repo-lane:renewal/held").await;
+    w.observe_renewal(
+        "claim renew",
+        "claim",
+        json!({"action": "renew", "lease_id": held}),
+        &mut failures,
+    )
+    .await;
+    w.observe_renewal(
+        "claim release",
+        "claim",
+        json!({"action": "release", "lease_id": held}),
+        &mut failures,
+    )
+    .await;
+
+    let stale = w.acquire(&w.token_b, "repo-lane:renewal/stale").await;
+    sqlx::query("UPDATE leases SET expires_at = now() - interval '1 second' WHERE id = $1::uuid")
+        .bind(&stale)
+        .execute(&w.pool)
+        .await
+        .expect("expire b's claim");
+    w.observe_renewal(
+        "claim takeover",
+        "claim",
+        json!({"action": "takeover", "resource": "repo-lane:renewal/stale"}),
+        &mut failures,
+    )
+    .await;
+
+    assert!(failures.is_empty(), "R-0064-d: {failures:#?}");
+    w.server.abort();
+}
+
+/// R-0064-d: only a *successful* operation renews; every refusal leaves the
+/// expiry exactly where it was.
+#[tokio::test]
+async fn a_refused_operation_does_not_renew_the_attachment() {
+    let w = Renewal::start().await;
+    let theirs = w.acquire(&w.token_b, "repo-lane:renewal/theirs").await;
+    let missing = Uuid::new_v4().to_string();
+    let mut bad_send = send_args("someone");
+    bad_send["type"] = json!("no-such-type");
+
+    let refusals = [
+        ("message", send_args("bad name"), "invalid_role_instance"),
+        ("message", bad_send, "unknown_type"),
+        (
+            "message",
+            json!({"action": "ack", "message_id": missing}),
+            "message_not_found",
+        ),
+        (
+            "message",
+            json!({"action": "disposition", "message_id": missing, "disposition": "later"}),
+            "invalid_disposition",
+        ),
+        (
+            "message",
+            json!({"action": "poll", "role_instance": "another-lane"}),
+            "attachment_mismatch",
+        ),
+        (
+            "claim",
+            json!({"action": "acquire", "resource": "repo-lane:renewal/theirs"}),
+            "resource_held",
+        ),
+        (
+            "claim",
+            json!({"action": "list", "family": "actor"}),
+            "reserved_family",
+        ),
+        (
+            "claim",
+            json!({"action": "renew", "lease_id": missing}),
+            "lease_not_found",
+        ),
+        (
+            "claim",
+            json!({"action": "release", "lease_id": theirs}),
+            "not_holder",
+        ),
+        (
+            "claim",
+            json!({"action": "takeover", "resource": "repo-lane:renewal/theirs"}),
+            "not_expired",
+        ),
+    ];
+    w.set_expiry(w.actor_a, 30).await;
+    let before = w.expiry(w.actor_a).await;
+    for (tool, args, code) in refusals {
+        let body = w.call(&w.token_a, tool, args.clone()).await;
+        assert!(
+            body.contains(code),
+            "precondition: {tool} {args} → {code}, got {body}"
+        );
+        assert_eq!(
+            w.expiry(w.actor_a).await,
+            before,
+            "R-0064-d: a refused {tool} {args} must not renew"
+        );
+    }
+    w.server.abort();
+}
+
+/// R-0064-d/-e: an expired attachment is revived by no operation but `poll`,
+/// and `poll` revives it as the audited succession.
+#[tokio::test]
+async fn an_expired_attachment_is_revived_only_by_poll() {
+    let w = Renewal::start().await;
+    let message = w.message_to_a().await;
+    let held = w.acquire(&w.token_a, "repo-lane:renewal/expired").await;
+    w.set_expiry(w.actor_a, -1).await;
+    let expired_at = w.expiry(w.actor_a).await;
+
+    let operations = [
+        ("message", send_args("someone")),
+        ("message", json!({"action": "ack", "message_id": message})),
+        (
+            "message",
+            json!({"action": "disposition", "message_id": message, "disposition": "completed"}),
+        ),
+        (
+            "claim",
+            json!({"action": "acquire", "resource": "repo-lane:renewal/new"}),
+        ),
+        ("claim", json!({"action": "list"})),
+        ("claim", json!({"action": "renew", "lease_id": held})),
+        ("claim", json!({"action": "release", "lease_id": held})),
+        (
+            "claim",
+            json!({"action": "takeover", "resource": "repo-lane:renewal/new"}),
+        ),
+    ];
+    for (tool, args) in operations {
+        let body = w.call(&w.token_a, tool, args.clone()).await;
+        assert!(
+            body.contains("not_attached"),
+            "{tool} {args} on an expired attachment must be refused, got {body}"
+        );
+        assert_eq!(
+            w.expiry(w.actor_a).await,
+            expired_at,
+            "{tool} {args} must not revive an expired attachment"
+        );
+    }
+    assert_eq!(
+        audit_count(&w.pool, w.actor_a, "attachment_succession").await,
+        0
+    );
+
+    w.ok(
+        &w.token_a,
+        "message",
+        json!({"action": "poll", "role_instance": w.role_a}),
+    )
+    .await;
+    assert!(w.expiry(w.actor_a).await > expired_at);
+    assert_eq!(
+        audit_count(&w.pool, w.actor_a, "attachment_succession").await,
+        1,
+        "R-0064-d: poll revives only through the audited succession"
+    );
+    w.server.abort();
+}
+
+/// Renewal only ever moves an expiry later (a shortened configured TTL or an
+/// earlier transaction clock must not pull it back).
+#[tokio::test]
+async fn renewal_never_shortens_an_attachment_expiry() {
+    let w = Renewal::start().await;
+    w.set_expiry(w.actor_a, 7200).await;
+    let far = w.expiry(w.actor_a).await;
+    for (tool, args) in [
+        (
+            "message",
+            json!({"action": "poll", "role_instance": w.role_a}),
+        ),
+        ("message", send_args("someone")),
+        ("claim", json!({"action": "list"})),
+    ] {
+        w.ok(&w.token_a, tool, args.clone()).await;
+        assert_eq!(
+            w.expiry(w.actor_a).await,
+            far,
+            "{tool} {args} must not shorten the expiry"
+        );
+    }
+    w.server.abort();
+}
+
+/// R-0064-d: the renewal is part of the operation's own transaction — a failed
+/// operation does not renew, and a failed renewal does not commit the operation.
+#[tokio::test]
+async fn an_operation_and_its_renewal_commit_or_fail_together() {
+    let w = Renewal::start().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION renewal_boom() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'injected failure'; END $$;
+         CREATE TRIGGER renewal_boom_messages BEFORE INSERT ON messages
+             FOR EACH ROW EXECUTE FUNCTION renewal_boom();",
+    )
+    .execute(&w.pool)
+    .await
+    .expect("install failing-insert trigger");
+    w.set_expiry(w.actor_a, 30).await;
+    let before = w.expiry(w.actor_a).await;
+    let body = w.call(&w.token_a, "message", send_args("someone")).await;
+    assert!(body.starts_with("protocol-error"), "got {body}");
+    assert_eq!(
+        w.expiry(w.actor_a).await,
+        before,
+        "a failed send must not renew"
+    );
+
+    sqlx::raw_sql(
+        "DROP TRIGGER renewal_boom_messages ON messages;
+         CREATE TRIGGER renewal_boom_leases BEFORE UPDATE ON leases
+             FOR EACH ROW EXECUTE FUNCTION renewal_boom();",
+    )
+    .execute(&w.pool)
+    .await
+    .expect("install failing-renewal trigger");
+    let body = w.call(&w.token_a, "message", send_args("someone")).await;
+    assert!(
+        body.starts_with("protocol-error"),
+        "a send whose renewal cannot be written must surface unavailable, got {body}"
+    );
+    assert_eq!(
+        message_count(&w.pool, w.ws).await,
+        0,
+        "the send must roll back with its failed renewal"
+    );
+    w.server.abort();
+}
+
+/// A successor supersedes `a`'s attachment while `a`'s operation is in flight:
+/// the renewal waits on the row, then matches nothing. Neither the superseded
+/// row nor the successor's is extended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renewal_does_not_extend_an_attachment_superseded_mid_operation() {
+    let w = Renewal::start().await;
+    w.set_expiry(w.actor_a, 30).await;
+    let (lease_id, _, before) = live_attachment_lease(&w.pool, w.ws, w.actor_a)
+        .await
+        .expect("a's attachment");
+
+    // The successor's takeover, held open: supersede a's row, insert its own.
+    let mut successor = w.pool.begin().await.expect("begin successor txn");
+    sqlx::query(
+        "UPDATE leases SET terminal_state = 'taken_over', terminated_at = now() WHERE id = $1",
+    )
+    .bind(lease_id)
+    .execute(&mut *successor)
+    .await
+    .expect("supersede");
+    sqlx::query(
+        "INSERT INTO leases
+             (workspace_id, resource, holder_actor_id, acquired_at, duration, expires_at, session_id)
+         SELECT workspace_id, resource, holder_actor_id, now(), 45, now() + interval '45 seconds', $2
+           FROM leases WHERE id = $1",
+    )
+    .bind(lease_id)
+    .bind(Uuid::new_v4())
+    .execute(&mut *successor)
+    .await
+    .expect("insert successor");
+
+    let observe_then_commit = async {
+        let mut blocked = false;
+        for _ in 0..200 {
+            let (waiting,): (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&w.pool)
+            .await
+            .expect("lock-wait probe");
+            if waiting > 0 {
+                blocked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let successor_expiry: (f64,) = sqlx::query_as(
+            "SELECT EXTRACT(EPOCH FROM expires_at)::float8 FROM leases
+              WHERE workspace_id = $1 AND holder_actor_id = $2 AND terminal_state IS NULL",
+        )
+        .bind(w.ws)
+        .bind(w.actor_a)
+        .fetch_one(&mut *successor)
+        .await
+        .expect("successor expiry");
+        successor.commit().await.expect("commit successor");
+        (blocked, successor_expiry.0)
+    };
+    let (sent, (blocked, successor_expiry)) = tokio::join!(
+        w.call(&w.token_a, "message", send_args("someone")),
+        observe_then_commit
+    );
+
+    assert!(
+        blocked,
+        "R-0064-d: the send's renewal must reach a's attachment row and wait on the successor"
+    );
+    assert!(
+        !sent.starts_with("protocol-error") && !sent.contains("\"refused\":true"),
+        "the send passed its attach gate and commits, got {sent}"
+    );
+    assert_eq!(message_count(&w.pool, w.ws).await, 1, "the sent row exists");
+    let (superseded,): (f64,) =
+        sqlx::query_as("SELECT EXTRACT(EPOCH FROM expires_at)::float8 FROM leases WHERE id = $1")
+            .bind(lease_id)
+            .fetch_one(&w.pool)
+            .await
+            .expect("superseded row");
+    assert_eq!(superseded, before, "a superseded row is never extended");
+    assert_eq!(
+        w.expiry(w.actor_a).await,
+        successor_expiry,
+        "one session's operation never renews the successor session's attachment"
+    );
+    w.server.abort();
+}
+
+// ===========================================================================
+// R-0064-e — one session never ends up holding two live attachments (#5145)
+// ===========================================================================
+
+/// Poll until `expected` backends of this database wait on an advisory lock, or
+/// about 2 s pass; returns the last count seen.
+async fn advisory_waiters(pool: &sqlx::PgPool, expected: i64) -> i64 {
+    let mut waiting = 0;
+    for _ in 0..80 {
+        (waiting,) = sqlx::query_as::<_, (i64,)>(
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event = 'advisory'",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("lock-wait probe");
+        if waiting >= expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    waiting
+}
+
+/// GIVEN one token on two serving paths,
+/// WHEN both poll at once with different role-instances,
+/// THEN exactly one live attachment exists for the session and the loser is
+/// refused `attachment_mismatch`.
+///
+/// The test holds the session's lock until both polls wait on it, so the two
+/// overlap however they are scheduled. The key derivation mirrors the store's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_polls_on_one_token_leave_one_live_attachment() {
+    let engine: &'static EmbeddedEngine = shared_engine::shared_engine().await;
+    let db = engine
+        .provision_test_database()
+        .await
+        .expect("provision_test_database should succeed");
+    let pool = db.pool.clone();
+    let ws = Uuid::new_v4();
+    let token = seed_admin_token(&pool, ws).await;
+    let (session,): (Uuid,) = sqlx::query_as("SELECT id FROM admin_tokens WHERE workspace_id = $1")
+        .bind(ws)
+        .fetch_one(&pool)
+        .await
+        .expect("token id is the session id");
+    let (server_one, one) = coordination_server(&pool).await;
+    let (server_two, two) = coordination_server(&pool).await;
+    let role_one = format!("first-{}", Uuid::new_v4());
+    let role_two = format!("second-{}", Uuid::new_v4());
+    let mut holder = pool.begin().await.expect("begin");
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(
+             hashtextextended('mnemra.coordination.session:' || $1::text || ':' || $2::text, 0))",
+    )
+    .bind(ws)
+    .bind(session)
+    .execute(&mut *holder)
+    .await
+    .expect("take the session lock");
+    let release_once_both_wait = async {
+        let waiting = advisory_waiters(&pool, 2).await;
+        holder.rollback().await.expect("release the lock");
+        waiting
+    };
+    let (r_one, r_two, waiting) = tokio::join!(
+        one.call_tool(poll_params(token.as_str(), &role_one)),
+        two.call_tool(poll_params(token.as_str(), &role_two)),
+        release_once_both_wait,
+    );
+
+    assert_eq!(waiting, 2, "both polls wait on the session's lock");
+
+    assert_eq!(
+        live_attachments_of_session(&pool, ws, session).await,
+        1,
+        "R-0064-e: one session, one live attachment. one={r_one:?} two={r_two:?}"
+    );
+    assert!(
+        result_surfaces_code(&r_one, "attachment_mismatch")
+            ^ result_surfaces_code(&r_two, "attachment_mismatch"),
+        "R-0064-e: exactly one poll is refused attachment_mismatch. one={r_one:?} two={r_two:?}"
+    );
+    server_one.abort();
+    server_two.abort();
+}
+
+/// Run `tool` on role X so that it starts before X expires and the session
+/// attaches as role Y before it reaches its body. Asserts that the operation
+/// waits, succeeds and leaves one live attachment with X not renewed, and
+/// returns Y's actor id.
+///
+/// The test stands in for the `poll` of Y: it holds the session's lock, and once
+/// the operation waits on it, expires X, attaches Y and commits. X expires after
+/// the operation's transaction began, so the operation still sees X as live. An
+/// operation not seen waiting fails the test, as does a change to the key
+/// derivation, which mirrors the store's.
+async fn call_across_a_role_replacement(w: &Renewal, tool: &str, args: serde_json::Value) -> Uuid {
+    let (lease_x, session, _) = live_attachment_lease(&w.pool, w.ws, w.actor_a)
+        .await
+        .expect("a's attachment");
+    let session = session.expect("an attachment carries its session");
+
+    let mut other = w.pool.begin().await.expect("begin");
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(
+             hashtextextended('mnemra.coordination.session:' || $1::text || ':' || $2::text, 0))",
+    )
+    .bind(w.ws)
+    .bind(session)
+    .execute(&mut *other)
+    .await
+    .expect("take the session lock");
+    let replace_then_commit = async {
+        let blocked = advisory_waiters(&w.pool, 1).await > 0;
+        // The waiter's transaction has begun: expire X now, then attach Y.
+        w.set_expiry(w.actor_a, 0).await;
+        let x_expiry = w.expiry(w.actor_a).await;
+        // Y's id sorts last, so a lookup that does not order by `acquired_at`
+        // meets X first, in index order or insertion order. A random id would
+        // let such a lookup pick Y about half the time and pass.
+        let (actor_y,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO actors (id, workspace_id, actor_type, name)
+             VALUES ('ffffffff-ffff-4fff-bfff-ffffffffffff', $1, 'agent', $2) RETURNING id",
+        )
+        .bind(w.ws)
+        .bind(format!("lane-y-{}", Uuid::new_v4()))
+        .fetch_one(&mut *other)
+        .await
+        .expect("actor y");
+        sqlx::query(
+            "INSERT INTO leases
+                 (workspace_id, resource, holder_actor_id, acquired_at, duration, expires_at, session_id)
+             VALUES ($1, 'actor:' || $2::text, $2, clock_timestamp(), 1200,
+                     clock_timestamp() + interval '1200 seconds', $3)",
+        )
+        .bind(w.ws)
+        .bind(actor_y)
+        .bind(session)
+        .execute(&mut *other)
+        .await
+        .expect("attach y");
+        other.commit().await.expect("commit y");
+        (blocked, actor_y, x_expiry)
+    };
+    let (sent, (blocked, actor_y, x_expiry)) =
+        tokio::join!(w.call(&w.token_a, tool, args), replace_then_commit);
+
+    let (x_after,): (f64,) =
+        sqlx::query_as("SELECT EXTRACT(EPOCH FROM expires_at)::float8 FROM leases WHERE id = $1")
+            .bind(lease_x)
+            .fetch_one(&w.pool)
+            .await
+            .expect("x row");
+    assert_eq!(x_after, x_expiry, "the replaced attachment is not renewed");
+    assert_eq!(
+        live_attachments_of_session(&w.pool, w.ws, session).await,
+        1,
+        "R-0064-e: one session, one live attachment"
+    );
+    assert!(
+        blocked,
+        "the operation must wait its turn behind the session's other transaction"
+    );
+    assert!(
+        !sent.starts_with("protocol-error") && !sent.contains("\"refused\":true"),
+        "the operation passed its attach gate and commits, got {sent}"
+    );
+    actor_y
+}
+
+/// GIVEN a send on role X that starts just before X expires,
+/// AND the session attaches as role Y before the send reaches its body,
+/// THEN the send does not renew X and is sent by Y.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operation_begun_before_expiry_does_not_revive_a_replaced_attachment() {
+    let w = Renewal::start().await;
+    let actor_y = call_across_a_role_replacement(&w, "message", send_args("someone")).await;
+    let senders: Vec<(Uuid,)> =
+        sqlx::query_as("SELECT sender_actor_id FROM messages WHERE workspace_id = $1")
+            .bind(w.ws)
+            .fetch_all(&w.pool)
+            .await
+            .expect("sent rows");
+    assert_eq!(
+        senders,
+        vec![(actor_y,)],
+        "one message, sent by the newest attachment"
+    );
+    w.server.abort();
+}
+
+/// The same replacement seen by `claim`, which resolves its acting actor on its
+/// own path: the lease is held by Y.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_begun_before_expiry_is_held_by_the_newest_attachment() {
+    let w = Renewal::start().await;
+    let resource = "repo-lane:renewal/replaced";
+    let actor_y = call_across_a_role_replacement(
+        &w,
+        "claim",
+        json!({"action": "acquire", "resource": resource}),
+    )
+    .await;
+    let holders: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT holder_actor_id FROM leases WHERE workspace_id = $1 AND resource = $2",
+    )
+    .bind(w.ws)
+    .bind(resource)
+    .fetch_all(&w.pool)
+    .await
+    .expect("claim rows");
+    assert_eq!(
+        holders,
+        vec![(actor_y,)],
+        "one claim, held by the newest attachment"
+    );
+    w.server.abort();
+}
+
+/// GIVEN a session bound to X whose attachment expired, which then binds Y,
+/// WHEN it performs a successful operation,
+/// THEN X stays expired.
+#[tokio::test]
+async fn an_expired_attachment_stays_expired_after_the_session_binds_another_role() {
+    let w = Renewal::start().await;
+    w.set_expiry(w.actor_a, -1).await;
+    let x_expiry = w.expiry(w.actor_a).await;
+    let role_y = format!("lane-y-{}", Uuid::new_v4());
+    w.ok(
+        &w.token_a,
+        "message",
+        json!({"action": "poll", "role_instance": role_y}),
+    )
+    .await;
+    let actor_y = actor_id_by_name(&w.pool, w.ws, &role_y)
+        .await
+        .expect("y's actor");
+    w.set_expiry(actor_y, 30).await;
+    let before = w.store_now().await;
+    w.ok(&w.token_a, "message", send_args("someone")).await;
+    assert!(
+        w.expiry(actor_y).await >= before + RENEWAL_TTL_SECS - 1.0,
+        "R-0064-d: the lapsed X must not stop Y being renewed"
+    );
+    assert_eq!(w.expiry(w.actor_a).await, x_expiry);
+    w.server.abort();
+}
+
+/// R-0064-d: the renewal itself never revives an expired attachment, whatever
+/// the body above it did or did not check. Driven through `run_write` with a
+/// body that commits without an attach gate.
+#[tokio::test]
+async fn the_renewal_alone_never_revives_an_expired_attachment() {
+    let w = Renewal::start().await;
+    let (_, session, _) = live_attachment_lease(&w.pool, w.ws, w.actor_a)
+        .await
+        .expect("a's attachment");
+    let session = session.expect("an attachment carries its session");
+    w.set_expiry(w.actor_a, -1).await;
+    let expired_at = w.expiry(w.actor_a).await;
+
+    let store = PgCoordinationStore::new(Arc::new(w.pool.clone()), Duration::from_secs(10));
+    let ctx = WorkspaceCtx::new(w.ws, Role::Admin, session);
+    let result = store
+        .run_write(&ctx, CoordinationOp::Renew, |_tx| {
+            Box::pin(async { Ok(WriteResult::Commit(())) })
+        })
+        .await;
+
+    assert!(
+        matches!(result, Ok(WriteResult::Commit(()))),
+        "precondition: the write commits, got {result:?}"
+    );
+    assert_eq!(w.expiry(w.actor_a).await, expired_at);
+    w.server.abort();
+}
+
+/// GIVEN another transaction holds the session's lock,
+/// WHEN a coordination write of that session waits for it,
+/// THEN the write is unavailable as a timeout AND the server has ended the wait,
+/// so the connection is back in the pool while the lock is still held.
+#[tokio::test]
+async fn a_blocked_session_lock_times_out_and_frees_its_connection() {
+    let w = Renewal::start().await;
+    let session = Uuid::new_v4();
+    let mut holder = w.pool.begin().await.expect("begin");
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(
+             hashtextextended('mnemra.coordination.session:' || $1::text || ':' || $2::text, 0))",
+    )
+    .bind(w.ws)
+    .bind(session)
+    .execute(&mut *holder)
+    .await
+    .expect("take the session lock");
+
+    // One connection only, so a connection still blocked server-side shows.
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*w.pool.connect_options()).clone())
+        .await
+        .expect("single-connection pool");
+    let bound = Duration::from_secs(2);
+    let store = PgCoordinationStore::new(Arc::new(single.clone()), bound);
+    let ctx = WorkspaceCtx::new(w.ws, Role::Admin, session);
+    let result = store
+        .run_write(&ctx, CoordinationOp::Renew, |_tx| {
+            Box::pin(async { Ok(WriteResult::Commit(())) })
+        })
+        .await;
+
+    assert!(
+        matches!(result, Err(Unavailable::Timeout { bound: b, .. }) if b == bound),
+        "a lock wait that runs out is the write bound elapsing, got {result:?}"
+    );
+    let freed = tokio::time::timeout(Duration::from_secs(1), single.acquire()).await;
+    assert!(
+        matches!(freed, Ok(Ok(_))),
+        "the connection must be free while the lock is still held"
+    );
+    holder.rollback().await.expect("release the lock");
+    w.server.abort();
+}
+
+/// GIVEN a pool whose connections default to REPEATABLE READ,
+/// WHEN a coordination write runs on it,
+/// THEN its transaction is READ COMMITTED.
+#[tokio::test]
+async fn a_coordination_write_is_read_committed_whatever_the_connection_default() {
+    let w = Renewal::start().await;
+    let options = (*w.pool.connect_options())
+        .clone()
+        .options([("default_transaction_isolation", "repeatable read")]);
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("repeatable-read pool");
+    let (default_level,): (String,) = sqlx::query_as("SHOW transaction_isolation")
+        .fetch_one(&pool)
+        .await
+        .expect("default level");
+    assert_eq!(default_level, "repeatable read", "precondition");
+
+    let store = PgCoordinationStore::new(Arc::new(pool), Duration::from_secs(10));
+    let ctx = WorkspaceCtx::new(w.ws, Role::Admin, Uuid::new_v4());
+    let result = store
+        .run_write(&ctx, CoordinationOp::Renew, |tx| {
+            Box::pin(async move {
+                let level = sqlx::query_as::<_, (String,)>("SHOW transaction_isolation")
+                    .fetch_one(tx.conn())
+                    .await;
+                Ok(WriteResult::Commit(level.map(|(level,)| level)))
+            })
+        })
+        .await;
+
+    match result {
+        Ok(WriteResult::Commit(Ok(level))) => assert_eq!(level, "read committed"),
+        other => panic!("the write must commit and report its level, got {other:?}"),
+    }
+    w.server.abort();
 }
