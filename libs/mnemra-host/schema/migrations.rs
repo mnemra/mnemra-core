@@ -271,4 +271,119 @@ mod tests {
             Some("DROP TABLE")
         );
     }
+
+    // --- R-0118-i tripwire --------------------------------------------------
+
+    /// `sql` without its `--` comments. A `--` inside quotes starts none.
+    fn without_line_comments(sql: &str) -> String {
+        let mut kept = String::with_capacity(sql.len());
+        let mut quote = None;
+        let mut chars = sql.chars().peekable();
+        while let Some(c) = chars.next() {
+            match quote {
+                Some(open) if c == open => quote = None,
+                Some(_) => {}
+                None if c == '\'' || c == '"' => quote = Some(c),
+                None if c == '-' && chars.peek() == Some(&'-') => {
+                    for skipped in chars.by_ref() {
+                        if skipped == '\n' {
+                            break;
+                        }
+                    }
+                    kept.push('\n');
+                    continue;
+                }
+                None => {}
+            }
+            kept.push(c);
+        }
+        kept
+    }
+
+    /// The R-0118-i failure for the first migration that introduces a pgvector
+    /// column. R-0117-b (pgvector) is hard with no capability set, so such a
+    /// column must not land before that clause is classified. Comments are
+    /// ignored; `tsvector` is a different word.
+    fn vector_before_classification(migrations: &[Migration]) -> Option<String> {
+        migrations.iter().find_map(|migration| {
+            let names_vector = without_line_comments(migration.sql)
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|word| {
+                    ["vector", "halfvec", "sparsevec"]
+                        .iter()
+                        .any(|kind| word.eq_ignore_ascii_case(kind))
+                });
+            names_vector.then(|| {
+                format!(
+                    "R-0118-i: migration v{} ({}) introduces a pgvector type while R-0117-b \
+                     is hard with no capability set; classify R-0117-b before the column lands",
+                    migration.version, migration.name
+                )
+            })
+        })
+    }
+
+    #[test]
+    fn no_shipped_migration_introduces_a_vector_column() {
+        let shipped = crate::schema::init::V0_MIGRATIONS;
+        assert!(shipped.iter().any(|m| m.version == 1));
+        assert_eq!(vector_before_classification(shipped), None);
+    }
+
+    #[test]
+    fn a_seeded_vector_column_fails_naming_r_0118_i() {
+        let mut seeded = crate::schema::init::V0_MIGRATIONS.to_vec();
+        seeded.push(Migration {
+            version: u32::MAX,
+            name: "seeded",
+            sql: "ALTER TABLE artifacts ADD COLUMN embedding vector(1536)",
+        });
+        let failure = vector_before_classification(&seeded);
+        assert!(
+            failure
+                .as_deref()
+                .is_some_and(|f| f.starts_with("R-0118-i:")),
+            "{failure:?}"
+        );
+    }
+
+    fn fails_naming_r_0118_i(sql: &'static str) {
+        let seeded = [Migration {
+            version: 1,
+            name: "seeded",
+            sql,
+        }];
+        let failure = vector_before_classification(&seeded);
+        assert!(
+            failure
+                .as_deref()
+                .is_some_and(|f| f.starts_with("R-0118-i:")),
+            "{sql:?}: {failure:?}"
+        );
+    }
+
+    #[test]
+    fn a_halfvec_column_fails_naming_r_0118_i() {
+        fails_naming_r_0118_i("CREATE TABLE t (e halfvec(3))");
+    }
+
+    #[test]
+    fn a_sparsevec_column_fails_naming_r_0118_i() {
+        fails_naming_r_0118_i("CREATE TABLE t (e sparsevec(3))");
+    }
+
+    #[test]
+    fn a_vector_column_after_a_quoted_comment_marker_fails_naming_r_0118_i() {
+        fails_naming_r_0118_i("CREATE TABLE t (a text DEFAULT '--', e vector(3))");
+    }
+
+    #[test]
+    fn tsvector_and_comments_are_not_a_vector_column() {
+        let benign = [Migration {
+            version: 1,
+            name: "benign",
+            sql: "CREATE TABLE t (search tsvector) -- vector comes later",
+        }];
+        assert_eq!(vector_before_classification(&benign), None);
+    }
 }

@@ -11,6 +11,8 @@ pub mod auth;
 pub mod builtins;
 // Task 18: per-deployment config (LLM-key, R-0014-a/b/c).
 pub mod config;
+// The operator-run instance check, pure half (R-0117, R-0118-a/-f, R-0120-c (7)).
+pub mod instance_check;
 // Task 18: outbound hostname allowlist for embedding-call pathway (R-0014-b).
 pub mod net;
 pub mod projection;
