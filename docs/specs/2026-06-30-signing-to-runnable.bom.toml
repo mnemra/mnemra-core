@@ -92,7 +92,18 @@ ref = "2026-06-30-signing-to-runnable.md"
 # findings were fixed without a Charon re-check, and the BOM has no value for that state. This
 # re-pin records the range rather than inventing one.
 # Prior pin: version = "4c86968b01207af0ab636d3c5f68e419814786f0" (#4249's, below).
-version = "97d8e116e86e1b9b92df03c346d96bb8ae1be2db"
+# RE-LOCKED 2026-12-29 (#5168), as a consequence of the V0 substrate spec's amendment of 2026-12-28.
+# This spec restates two V0 rules that amendment changed. No approval separate from that amendment's
+# is claimed; the V0 spec's banner and sidecar record what the maintainer accepted. The pin moves to
+# the spec's blob at the commit that adds the notes, on base 1e77aac; if a rebase changes the blob,
+# the pin moves again in the same branch.
+# The pinned TEXT CHANGED: a dated banner entry and two dated notes on R-0022-a, (accept-last) and
+# its observable, with the original text kept. Cerberus reviewed them at b6e90de, after the pin
+# moved (#5168 activity 16636).
+# internal_conformance: "pass" predates this re-pin, as the comments above and below say.
+# Prior pin: version = "97d8e116e86e1b9b92df03c346d96bb8ae1be2db" (#4120's, above; it equals the
+# spec's blob at 1e77aac).
+version = "49594d6a277309211e2f057e0cd0ec2b5c1d5f6b"
 # internal_conformance: this "pass" predates the #4249 amendment and was recorded against the
 # prior pin above; it does not cover the new blob. Whether to change the value is a schema
 # question #4249 phase 1 does not decide.

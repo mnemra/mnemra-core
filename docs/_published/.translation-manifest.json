@@ -74,8 +74,8 @@
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "71a9cd18289dd503d2a0b27bff675e7b1a3da520b98906b70f793f4ec8809d1b",
-      "translated_at": "2026-10-29T17:55:24Z"
+      "source_sha256": "39400c53060f0abb404525251b848858f8989b61f6fbb1bb9561bc155c29748c",
+      "translated_at": "2026-12-29T18:33:49Z"
     },
     "adrs/P-0011-logging-facade.md": {
       "primary_audience": "agent",
@@ -193,15 +193,15 @@
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "623b106239024f44618e1e79dd1ca29963bf5e8bdb3af4b3c96d26c452450640",
-      "translated_at": "2026-10-19T17:42:10Z"
+      "source_sha256": "77e8b0a2c6628dd6cf92586a9065389a44336951364e0bca348882e7633ce2b2",
+      "translated_at": "2026-12-29T18:33:49Z"
     },
     "adrs/P-0028-requirements-check-integrity.md": {
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "2d97f1685dd3e6b0788ddba58cb799cfd4b7af2386e2eb86e76c8486a6230d85",
-      "translated_at": "2026-10-19T17:42:10Z"
+      "source_sha256": "cf22fde12ab38dc15bef81155b919e3b6d785b1ba44edba40b193a52fc6069db",
+      "translated_at": "2026-12-29T18:33:49Z"
     },
     "adrs/P-0029-db-credential-files.md": {
       "primary_audience": "agent",
@@ -214,15 +214,15 @@
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "ea371ed2b34a855c529dea9528eeee7b7e55567d35b0220793b01acafacacf08",
-      "translated_at": "2026-10-31T16:35:52Z"
+      "source_sha256": "4b6b82b24a40273347cb0c7b511520cc46fc6554e5fbd13d060489cf4732d196",
+      "translated_at": "2026-12-29T18:33:49Z"
     },
     "adrs/P-0031-test-substrate-isolation.md": {
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "4d03e3df14e5c478519b3fb586f1aabdfd1d40a561c64cd180be992188b314f6",
-      "translated_at": "2026-10-31T16:35:52Z"
+      "source_sha256": "2d0182bee4f0e70e88705c86c5aec61669cc694a1e43e90a90b76a70617f0087",
+      "translated_at": "2026-12-29T18:33:49Z"
     },
     "adrs/README.md": {
       "primary_audience": "human",
@@ -249,8 +249,8 @@
       "primary_audience": "agent",
       "prompt_path": "explain-pass.md",
       "prompt_sha256": "b3712f684c0abfb5033eabaedfe39022385c751f3a99e3402504126972cdf8b4",
-      "source_sha256": "3557df4d460756032eda44f0c24e4b808f02e8ba576a9e08409cb68bdd865aff",
-      "translated_at": "2026-12-28T17:23:55Z"
+      "source_sha256": "25a903af2e9961bae1fdadb8912d293d669056c0b542c50348411cb5a3abf9a2",
+      "translated_at": "2026-12-29T18:33:49Z"
     },
     "intent/mnemra-core-frame.md": {
       "primary_audience": "agent",

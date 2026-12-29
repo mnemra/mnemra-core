@@ -96,7 +96,29 @@ ref = "docs/specs/2026-05-24-mnemra-core-v0-substrate.md"
 # sentences Bolt asked for (56ec385), the approval notes and this re-pin were not reviewed beyond
 # Puck's read. No fresh internal conformance pass of the whole record was run.
 # Prior pin: version = "1accb6f45625022b6f1ce365ec7a8d1037a6a787"
-version = "dcfb626f464b21ee3322ba83610e2ee4c08d27dc"
+version = "b40ed504bf5e1d58cc312f70373c504a01f44339"
+# RE-LOCKED 2026-12-29 (#5168, with #4376), after the maintainer accepted the listed risks ("1.
+# accepted 2. accepted 3. accepted 4. accepted", #5168 activity 16597). His numbers follow the
+# four-item list he was shown; the V0 spec's banner of 2026-12-28 maps them to its items, and his 2
+# is not used, because that risk had been removed. The message he answered also asked to lock and
+# merge once both reviews were clean. The items decided at author level are listed as such in that
+# banner.
+# The pin moved to the spec's blob at the commit that records the acceptance (cee4c5e, 37cc00929f77961850d96b40c9e6bd861bb75b2f),
+# on base 1e77aac, and again in the same branch when the records that restate it took their
+# 2026-12-29 notes: the banner's list of records changed, and R-0120-f gained one sentence on the
+# sentinel count. If a rebase changes the blob, the pin moves again.
+# Prior pin: version = "dcfb626f464b21ee3322ba83610e2ee4c08d27dc" (#4484's re-pin, below; it equals
+# the spec's blob at 1e77aac).
+# The pinned TEXT CHANGED: a dated banner with its exit-gate list, and dated notes on the clauses,
+# scenarios and table row the banner names, with the original text kept. Reviews, by Warden and
+# Cerberus: round 1 on 3738f6d (#5168 activities 16443, 16450), round 2 on 32317b9 (16584), round 3
+# on 7937998 (16610), where both said to lock after named wording edits. Cerberus then checked those
+# edits (24a20d8) and found all applied (16614), and reviewed the notes and register rows,
+# cee4c5e..b6e90de (16636): approve, with wording edits. The commit that applies those edits, the
+# acceptance record and this re-pin were not reviewed when the pin moved.
+# internal_conformance: "pass" predates this re-pin; no Charon pass covered #5168. The range is
+# recorded here instead.
+# The banner names every record amended in the same change.
 # RE-LOCKED 2026-10-31 (#4484), at the maintainer's approval of the #4484 amendment ("APPROVED ...
 # AS IS", #4484 activity 9823), which covers rulings 9744, 9760, 9766, 9797 and 9811 and the banner's
 # nine exit-gate locks. The pin moves to the spec's blob on the landing base, main 2a491ca, after the

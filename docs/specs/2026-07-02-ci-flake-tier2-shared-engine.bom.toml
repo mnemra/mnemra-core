@@ -54,9 +54,28 @@ ref = "2026-07-02-ci-flake-tier2-shared-engine.md"
 # The pinned TEXT CHANGED only by #4412's three dated notes recording that the #4363 text is
 # approved (#4363 activity 9124; Charon's round-2 P3). No review covered the notes.
 # Prior pin: version = "faac54b1af303104c190272b7012d3f37b4d58d1" (the #4363 blob, above).
-version = "0918682bf00a78cfcaa4dde511bbad8a77ffdee0"
+# RE-LOCKED 2026-12-29 (#5168, with #4376), after the maintainer accepted the listed risks ("1.
+# accepted 2. accepted 3. accepted 4. accepted", #5168 activity 16597). His numbers follow the
+# four-item list he was shown; the V0 spec's banner of 2026-12-28 maps them to its items, and his 2
+# is not used, because that risk had been removed. The message he answered also asked to lock and
+# merge once both reviews were clean. The items decided at author level are listed as such in that
+# banner.
+# The pin moved to the spec's blob at the commit that records the acceptance (cee4c5e, 1bff200898275d80573a5d1854dcc9ba9d7fa4b5),
+# on base 1e77aac, and again in the same branch for three notes dated 2026-12-29: the number of
+# sentinel entries read as the count the lint pins (R-0032), and two restatements of V0 R-0120-a.
+# Cerberus reviewed those notes at b6e90de, after the pin moved (#5168 activity 16636). If a rebase
+# changes the blob, the pin moves again.
+# The pinned TEXT CHANGED: a dated banner, and one note with five criteria on R-0032, with the
+# original text kept. Reviews, by Warden and Cerberus, over this file with the V0 spec: round 1 on
+# 3738f6d (#5168 activities 16443, 16450), round 2 on 32317b9 (16584), round 3 on 7937998 (16610).
+# The acceptance record and this re-pin were not reviewed when the pin moved.
+# internal_conformance: "pass" predates this re-pin; no Charon pass covered #5168. The range is
+# recorded here instead.
+# Prior pin: version = "0918682bf00a78cfcaa4dde511bbad8a77ffdee0", locked_at 2026-10-29 (#4412's
+# re-pin, above; it equals the spec's blob at 1e77aac).
+version = "1a24aa8416ffdff876f30b6d24ee05db4ac47ab5"
 internal_conformance = "pass"
-locked_at = 2026-10-29
+locked_at = 2026-12-29
 
 [audit_chain.spec.generated_against]
 # Unchanged on purpose: the #4119 amendment takes its requirements from V0 spec R-0120 and the

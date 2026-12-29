@@ -1,6 +1,6 @@
 ---
 title: "P-0027: DB authorization and role separation"
-summary: "Two database roles created by the operator from host-printed SQL: an owner role that owns the schema and is used only by `mnemra init` under its own credential, and a serving role with DML grants only — owning nothing, member of nothing, no CREATE anywhere, none of the five dangerous attributes — verified by the host on every instance check, with forced RLS reconciled against the catalog. Control-class ADR 2 of the operator-Postgres amendment; coordinated with the #3591 tenancy/RLS batch."
+summary: "Two database roles created by the operator from host-printed SQL: an owner role that owns the schema and is used only by `mnemra init` under its own credential, and a serving role with DML grants only (Amendment 2026-12-29, #5168: read-only on the migrations ledger) — owning nothing, member of nothing, no CREATE anywhere, none of the five dangerous attributes — verified by the host on every instance check, with forced RLS reconciled against the catalog. Control-class ADR 2 of the operator-Postgres amendment; coordinated with the #3591 tenancy/RLS batch."
 primary-audience: agent
 ---
 
@@ -72,6 +72,21 @@ Chosen option: **1.** The operator applies `mnemra check-db --setup-sql` once wi
 
 - Pro: no printed SQL to maintain.
 - Con: the same result as option 1 with more error surface and nothing CI exercises (the fresh-machine job runs the printed SQL verbatim).
+
+## Amendment 2026-12-29 — the login, the ledger and the owner role's name (#5168)
+
+**Status: records the #5168 amendment of 2026-12-28 to the V0 substrate spec (`docs/specs/2026-05-24-mnemra-core-v0-substrate.md`), made with #4376.** The maintainer accepted that amendment's three listed risks on 2026-12-29 (#5168 activity 16597); its other items were decided at author level, on the anchors the spec's clauses name. In-place amendment per the [ADR README](README.md); nothing above is rewritten, and each superseded phrase is quoted here with what replaces it. The spec is the requirement text. The chosen option, two roles created by the operator and verified by the host, stands.
+
+| Superseded text | Replaced by | Anchor |
+|---|---|---|
+| Decision Outcome: "DML plus the owner's `ALTER DEFAULT PRIVILEGES` to the serving role" | One table is excepted: the migrations ledger, `mnemra.schema_migrations`, on which the serving role holds `SELECT` alone. The setup SQL grants on all tables and runs before the ledger exists, so `mnemra init` takes the right away: on every run except `--dry-run` it creates the ledger if absent, revokes all rights on it from `PUBLIC` and the serving role, and grants `SELECT` back, in one transaction committed before the first migration. A serving role that can write the ledger, by table or by column, directly or through `PUBLIC`, is a hard not-ready reason, `ledger_writable` (spec R-0117-c (4), R-0118-d) | P-LeastAuthority; P-GuaranteeByMechanism |
+| Decision Outcome: "On every instance check the host verifies, as the serving role: the five attributes; …" | The login is judged first. `session_user` and `current_user` must both equal the user of the address the check connected with, else `role_session_mismatch`; otherwise a superuser login switched to a limited role would be read as the limited role. The check sets `search_path` to `pg_catalog` before its first read, so a schema on the login's own path cannot answer for the catalog. `mnemra init` makes the same comparison on its owner session before it changes anything (spec R-0117-c (1)) | P-CheckCoversTheClaim — keyed on the login, not on the role it was switched to |
+| Decision Outcome: "the mnemra schema owned by the owner role" | The host learns that role's name from a required setting that is not a secret, `MNEMRA_DATABASE_SCHEMA_OWNER`, with no default. A schema the connected role itself owns is refused as `schema_owner_mismatch`, whatever the setting holds. Otherwise, unset or empty, the check reports `owner_role_not_configured`. The setup SQL takes the owner's name from the same setting, and `mnemra init` refuses when the setting differs from the owner it connects as (spec R-0117-c (3), (5)) | P-LeastAuthority — the serving host still never holds the owner's address |
+| Decision Outcome: "under an advisory lock" | A lock that belongs to the session, on the one connection `mnemra init` uses, held from before its first change until that connection closes (spec R-0117-h) | V-Reliability |
+| More Information: "R-0117-e reports `not_applicable` while the manifest is empty" | It does so only while no table in the schema carries the tenant column either. A tenant table with an empty manifest is a mismatch, and the host does not serve (spec R-0117-e) | P-TrustworthySignal — the first tenant table cannot ship unreported |
+| Consequences: "named as obligation R-0117-j item 5" (the sentence stands; the item it names is amended: as written it let no OS user but the host's reach the serving role) | The OS user that runs `mnemra init` may reach both roles, because `init` ends with a check made as the serving role. The host's OS user still reaches the serving role only, and no other OS user reaches either. **Accepted risk:** that second user can now connect as the serving role; the maintainer accepted it (spec R-0117-j item 5) | V-Honesty; P-LeastAuthority |
+
+*Rejected, kept with reasons:* revoking the ledger right at the end of the setup SQL as well: a second copy of the statement, for a state the check already reports. Granting table by table instead of by default: a table missed from the list fails at run time. A trigger on the ledger: a second mechanism where a missing grant is enough. No setting for the owner's name, or a default one: a schema owned by a third role would pass, or a wrong default would decide for a reason the operator never chose.
 
 ## More Information
 
