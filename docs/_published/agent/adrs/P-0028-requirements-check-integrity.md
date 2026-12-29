@@ -1,6 +1,6 @@
 ---
 title: "P-0028: Requirements-check integrity"
-summary: "The instance check is itself a control, so it fails closed: one implementation over injected facts, a fresh dedicated connection per run, a per-check deadline, a supervised task, unverifiable treated as unmet, not_applicable permitted on two named clauses only, readiness withdrawn when the last completed check is stale under a schedule-derived bound, SIGHUP coalesced, the MCP surface given only a coarse code while unauthenticated, and a seeded failing case per clause. Control-class ADR 3 of the operator-Postgres amendment."
+summary: "The instance check is itself a control, so it fails closed: one implementation over injected facts, a fresh dedicated connection per run, a per-check deadline, a supervised task, unverifiable treated as unmet, not_applicable permitted on two named clauses only (Amendment 2026-12-29, #5168: on one), readiness withdrawn when the last completed check is stale under a schedule-derived bound, SIGHUP coalesced, the MCP surface given only a coarse code while unauthenticated, and a seeded failing case per clause. Control-class ADR 3 of the operator-Postgres amendment."
 primary-audience: agent
 ---
 
@@ -66,6 +66,16 @@ Chosen option: **1.** The R-0117 clauses are one decision over an `InstanceFacts
 
 - Pro: simplest.
 - Con: drift after boot is served until a call happens to fail; the stay-up ruling needs a scheduled retry anyway, so the schedule exists and the re-check costs nothing extra.
+
+## Amendment 2026-12-29 — one clause may be not applicable, and the second check follows the first (#5168)
+
+**Status: records the #5168 amendment of 2026-12-28 to the V0 substrate spec (`docs/specs/2026-05-24-mnemra-core-v0-substrate.md`), made with #4376.** The maintainer accepted that amendment's three listed risks on 2026-12-29 (#5168 activity 16597); its other items were decided at author level, on the anchors the spec's clauses name. In-place amendment per the [ADR README](README.md); nothing above is rewritten, and each superseded phrase is quoted here with what replaces it. The spec is the requirement text. The chosen option stands.
+
+| Superseded text | Replaced by | Anchor |
+|---|---|---|
+| Decision Outcome: "`not_applicable` is permitted only on R-0117-e (empty RLS manifest) and the report-role presence check" | It is permitted on R-0117-e alone, and there only while the manifest is empty and no table carries the tenant column. The report-role check has no clause identifier, so it is not reported until the reporting engine exists; the change that builds that engine gives it one (spec R-0118-f, R-0117-e, R-0013-e) | P-TrustworthySignal; V-Observability — a row with no name is one an operator cannot look up |
+| Consequences: "two consecutive successes before ready adds one interval at first start" | It adds 1 s and one more check. A first success alone reports `awaiting_second_success`, and the next check runs 1 s after it, whatever the backoff had reached (spec R-0117-i (1)) | V-Observability — a not-ready host always says why |
+| Decision Outcome: "a dedicated connection opened for that run and closed at its end, with the serving pool's exact options" | The connection is still opened with those options. Before its first read, the check sets `search_path` to `pg_catalog` on it, and it judges first whether `session_user` and `current_user` are the user it connected as. So neither a schema on the login's own path nor a switched role can answer for the facts (spec R-0117-c (1)) | P-CheckCoversTheClaim |
 
 ## More Information
 

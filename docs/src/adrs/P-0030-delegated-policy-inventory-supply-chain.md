@@ -91,6 +91,19 @@ Chosen option: **1.** The host verifies, as the serving role on every check: the
 
 **Status: drafted on the design lane with the #4484 amendment to spec R-0117-a (`docs/specs/2026-05-24-mnemra-core-v0-substrate.md`), against `main` at `69f7ccf`; it is approved with that amendment.** *(Approved 2026-10-31, #4484 activity 9823: the maintainer approved the #4484 amendment as is, so the wording below is no longer a draft.)* In-place amendment per the [ADR README](README.md); nothing above is rewritten, and no decision of this record changes. Two sentences of the 2026-10-29 amendment above are read with spec R-0117-a as amended 2026-10-31: its row that reads "A major enters the table only in a change whose required check runs the whole verify chain and the fresh-machine job on it", and its status paragraph's "the host still refuses a major nobody has tested", which does not hold for key `16` until the interim ends, because key `16` is admitted although it is untested in item (4)'s sense. That clause carries a named interim exception to its item (4) for key `16`, which ends in the change that lands the spec's R-0120-g fresh-machine job (maintainer rulings 2026-10-31, #4484 activities 9744, 9760 and 9766). The status paragraph's other sentences, and the rejected alternative that "the host would admit a major nobody has tested" (an open set of majors, which the interim does not create), are unchanged. The spec's note is the requirement text; this note only points to it.
 
+## Amendment 2026-12-29 — a new major's first floor, and three obligations (#5168)
+
+**Status: records the #5168 amendment of 2026-12-28 to the V0 substrate spec (`docs/specs/2026-05-24-mnemra-core-v0-substrate.md`), made with #4376.** The maintainer accepted that amendment's three listed risks on 2026-12-29 (#5168 activity 16597); its other items were decided at author level, on the anchors the spec's clauses name. In-place amendment per the [ADR README](README.md); nothing above is rewritten, and each superseded phrase is quoted here with what replaces it. The spec is the requirement text. The policy stands: floors come from security history, and there are twelve obligations.
+
+| Superseded text | Replaced by | Anchor |
+|---|---|---|
+| Amendment 2026-10-29, floors row: "or that major's `.0` when it lists none" | Or that major's `.1` when it lists none. A beta or release candidate reports the same version number as the `.0` (INFERRED), so a floor of `.0` would admit a pre-release server. **Cost:** a new major is refused until its first minor release (spec R-0117-a (3)) | P-SecurityLayered — a check that cannot tell denies; V-Simplicity |
+| Decision Outcome: "`max_connections` arithmetic including the pool-rebuild transient" | The arithmetic also counts `reserved_connections`, beside `superuser_reserved_connections` (spec R-0117-j item 4) | V-Honesty |
+| Decision Outcome: "the owner credential unreachable from the serving uid and the ident map" | Still so. The ident map may now also map the OS user that runs `mnemra init` to the serving role, because `init` ends with a check made as that role; [P-0027](P-0027-db-authorization-role-separation.md) records the accepted risk (spec R-0117-j item 5) | V-Honesty; P-LeastAuthority |
+| Decision Outcome: "the server log treated as content-bearing unless `log_error_verbosity = terse`" | The server log is treated as content-bearing at every setting. `terse` drops the `DETAIL` line, but an error's own message can still quote a value (INFERRED) (spec R-0117-j item 12) | V-Honesty |
+
+*Rejected, kept with its reason:* reading the version string for "beta" or "rc": one more read and a text match, for what one digit does.
+
 ## More Information
 
 - [P-0010](P-0010-storage-substrate-engine.md) §Amendment 2026-10-19 (DE2, DE9 "what exits", AE6 floors); [P-0027](P-0027-db-authorization-role-separation.md) owns the role-model clauses (R-0117-c/-e), which are delegated policies too but decided there.
